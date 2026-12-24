@@ -1,5 +1,9 @@
 Changes with nginx-filter-zlibng2-module
 
+    *) Feature: the "gzip_breach_guard" directive: a request with a cookie or a
+       password that another site may have caused gets the response
+       uncompressed. It is off by default.
+
     *) Change: the module uses nginx's "gzip" directives; the "zlibng"
        directives are gone.
 

@@ -1,13 +1,16 @@
 """gzip_breach_guard: a request with a cookie or a password that another site may have
 caused gets the response uncompressed."""
 
+import gzip
 import re
 import unittest
+from pathlib import Path
 
 from harness import GZIP, Nginx, Upstream, fetch, gunzip, web_root
 from test_http2 import H2
 
 PAGE = b"".join(b"<p>line %d</p>\n" % n for n in range(400))
+README = Path(__file__).resolve().parents[2] / "README.md"
 
 CREDENTIALS = {
     "cookie": [("Cookie", "session=1")],
@@ -201,6 +204,158 @@ class Guard(unittest.TestCase):
                 self.assertEqual(response.body, PAGE)
 
 
+def readme_example(number):
+    """An nginx block of the README's part on secrets, word for word."""
+    text = README.read_text(encoding="utf-8")
+    part = text.partition("### Secrets in compressed pages\n")[2].partition("\n## ")[0]
+    return re.findall(r"^```nginx\n(.*?)^```$", part, re.MULTILINE | re.DOTALL)[number]
+
+
+def h2_compressed(test, port, headers):
+    """Whether an HTTP/2 client that sends these headers gets the page compressed."""
+    client = H2(port)
+    test.addCleanup(client.close)
+    stream = client.request("/page.html", headers)
+    client.finish(stream)
+    if client.streams[stream]["body"] == PAGE:
+        return False
+    test.assertEqual(client.body(stream), PAGE)
+    return True
+
+
+class ReadmeDirective(unittest.TestCase):
+    """The README's example of the directive, and what it says is not covered."""
+
+    def test_example(self):
+        root = web_root({"page.html": PAGE}, self.addCleanup)
+        (root / "account").mkdir()
+        (root / "account/page.html").write_bytes(PAGE)
+        nginx = Nginx(readme_example(0), root, self.addCleanup, outer="gzip on;")
+        for path, site_name, expected in (
+            ("/account/page.html", "cross-site", False),
+            ("/account/page.html", "same-origin", True),
+            ("/page.html", "cross-site", True),
+        ):
+            with self.subTest(path=path, site=site_name):
+                headers = CREDENTIALS["cookie"] + site(site_name)
+                response = get(path, headers, server=nginx)
+                self.assertEqual(response.headers.get("content-encoding") == "gzip", expected)
+
+    def test_not_covered(self):
+        """gzip_static and an upstream that sends gzip itself."""
+        packed = gzip.compress(PAGE)
+
+        def ready(request):
+            request.reply(packed, {"Content-Encoding": "gzip"})
+
+        root = web_root({"page.html": PAGE, "page.html.gz": packed}, self.addCleanup)
+        upstream = Upstream({"page": ready}, self.addCleanup)
+        nginx = Nginx(
+            f"""
+            gzip on;
+            gzip_breach_guard on;
+            location /page.html {{ gzip_static on; }}
+            location /page {{ proxy_pass http://127.0.0.1:{upstream.port}; }}
+            """,
+            root,
+            self.addCleanup,
+        )
+        headers = CREDENTIALS["cookie"] + site("cross-site")
+        for path in ("/page.html", "/page"):
+            with self.subTest(path):
+                response = get(path, headers, server=nginx)
+                self.assertEqual(response.headers.get("content-encoding"), "gzip")
+                self.assertEqual(response.body, packed)
+
+
+class ReadmeMap(unittest.TestCase):
+    """The README's way with configuration alone."""
+
+    @classmethod
+    def setUpClass(cls):
+        root = web_root({"page.html": PAGE}, cls.addClassCleanup)
+
+        def own(request):
+            request.reply(PAGE, {"Cache-Control": "max-age=600"})
+
+        upstream = Upstream({"own": own}, cls.addClassCleanup)
+        cls.nginx = Nginx(
+            f"""
+            http2 on;
+            location /own {{ proxy_pass http://127.0.0.1:{upstream.port}; }}
+            location /replaced/ {{ alias {root}/; add_header X-Other 1; }}
+            location /to_replaced/ {{ try_files /missing /replaced/page.html; }}
+            location /from_replaced/ {{ add_header X-Other 1; try_files /missing /page.html; }}
+            """,
+            root,
+            cls.addClassCleanup,
+            outer="gzip on;\n" + readme_example(1),
+        )
+
+    def answer(self, headers, path="/page.html", status=200):
+        """The response, and whether it is compressed."""
+        response = get(path, headers, server=self.nginx)
+        self.assertEqual(response.status, status)
+        return response, response.headers.get("content-encoding") == "gzip"
+
+    def cache_control(self, response):
+        head = response.raw.partition(b"\r\n\r\n")[0]
+        return re.findall(rb"(?im)^cache-control: ([^\r]*)", head)
+
+    def check(self, headers, refused):
+        response, compressed = self.answer(headers)
+        self.assertEqual(compressed, not refused)
+        self.assertEqual(self.cache_control(response), [b"no-transform"] if refused else [])
+        # Unlike with the directive, a refused response has no Vary.
+        self.assertEqual("vary" in response.headers, not refused)
+
+    def test_every_site(self):
+        """The same answers as the directive's."""
+        for site_name, (site_headers, safe) in SITES.items():
+            for kind, credentials in CREDENTIALS.items():
+                with self.subTest(site=site_name, credentials=kind):
+                    self.check(credentials + site_headers, bool(credentials) and not safe)
+
+    def test_cookie_values(self):
+        """A "|" in a cookie does not end it. An empty Cookie header counts as none."""
+        for value, refused in (("a=|", True), ("|", True), ("a=1|b", True), ("", False)):
+            with self.subTest(value=value):
+                self.check([("Cookie", value), *site("cross-site")], refused)
+
+    def test_other_responses(self):
+        headers = CREDENTIALS["cookie"] + site("cross-site")
+        for path, status, lines in (
+            ("/own", 200, [b"max-age=600", b"no-transform"]),
+            ("/missing", 404, [b"no-transform"]),
+        ):
+            with self.subTest(path):
+                response, compressed = self.answer(headers, path, status)
+                self.assertFalse(compressed)
+                self.assertEqual(self.cache_control(response), lines)
+        # The location that sends the response counts, not the one of the URL.
+        for path, refused in (
+            ("/replaced/page.html", False),
+            ("/to_replaced/x", False),
+            ("/from_replaced/x", True),
+        ):
+            with self.subTest(path):
+                response, compressed = self.answer(headers, path)
+                self.assertEqual(compressed, not refused)
+                lines = [b"no-transform"] if refused else []
+                self.assertEqual(self.cache_control(response), lines)
+
+    def test_http2(self):
+        cookies = [("cookie", "a=1"), ("cookie", "b=2")]
+        same = ("sec-fetch-site", "same-origin")
+        for headers, expected in (
+            ([*cookies, ("sec-fetch-site", "cross-site")], False),
+            ([*cookies, same], True),
+            ([*cookies, same, same], False),
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(h2_compressed(self, self.nginx.port, headers), expected)
+
+
 class Head(unittest.TestCase):
     def test_head_has_the_headers_of_get(self):
         for path in ("/on/page.html", "/vary_off/page.html"):
@@ -293,16 +448,6 @@ class Http2(unittest.TestCase):
         root = web_root({"page.html": PAGE}, cls.addClassCleanup)
         cls.nginx = Nginx("http2 on; gzip on; gzip_breach_guard on;", root, cls.addClassCleanup)
 
-    def compressed(self, headers):
-        client = H2(self.nginx.port)
-        self.addCleanup(client.close)
-        stream = client.request("/page.html", headers)
-        client.finish(stream)
-        if client.streams[stream]["body"] == PAGE:
-            return False
-        self.assertEqual(client.body(stream), PAGE)
-        return True
-
     def test_headers(self):
         cookies = [("cookie", "a=1"), ("cookie", "b=2")]
         same = ("sec-fetch-site", "same-origin")
@@ -318,7 +463,7 @@ class Http2(unittest.TestCase):
             ("site twice, no credentials", [same, cross], True),
         ):
             with self.subTest(name):
-                self.assertEqual(self.compressed(headers), expected)
+                self.assertEqual(h2_compressed(self, self.nginx.port, headers), expected)
 
 
 class ProxyCache(unittest.TestCase):

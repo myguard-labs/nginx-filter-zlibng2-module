@@ -146,8 +146,10 @@ own case.
 
 ## Configure
 
-There is nothing new to configure. Wherever `gzip` is on, this module does the compressing and
-follows nginx's own `gzip_*` directives. This is a good start:
+Nothing new is needed. Wherever `gzip` is on, this module does the compressing and follows nginx's
+own `gzip_*` directives. It adds one directive, `gzip_breach_guard`, which is off by default and is
+described under [Secrets in compressed pages](#secrets-in-compressed-pages). nginx does not know it
+without the module. This is a good start:
 
 ```nginx
 load_module /path/to/libngx_http_zlibng_filter_module.so;
@@ -249,8 +251,9 @@ The rules are nginx's own. A response is compressed if all of this is true:
 - Its type is in `gzip_types`.
 - The client accepts gzip, and `gzip_proxied`, `gzip_http_version` and `gzip_disable` allow it.
 
-Then there is one rule that nginx does not have. The module leaves a response alone if you or your
-upstream sent one of these headers with it:
+Apart from `gzip_breach_guard` (see [Secrets in compressed pages](#secrets-in-compressed-pages)), there
+is one rule that nginx does not have. The module leaves a response alone if you or your upstream sent
+one of these headers with it:
 
 - `Cache-Control: no-transform`, which asks proxies not to change the body.
 - `Content-Digest`, `Repr-Digest`, `Content-MD5` or the older `Digest`. They hold a checksum of the
@@ -266,9 +269,70 @@ module, those go first.
 
 ### Secrets in compressed pages
 
-Turn `gzip` off for pages that show a secret, such as a session or CSRF token, next to text that a
-visitor controls. The size of the compressed page can give the secret away. This attack is called
-BREACH, and it works against every gzip, not only this one.
+A page that shows a secret, such as a session or CSRF token, next to text that a visitor controls can
+give the secret away through the size of the compressed page. This attack is called BREACH, and it works
+against every gzip, not only this one. The real repair is a token that is masked anew for each request.
+Turning `gzip` off for such pages works too.
+
+If you want to keep compression for them, `gzip_breach_guard` narrows the attack:
+
+```nginx
+location /account/ {
+    gzip_breach_guard on;
+}
+```
+
+The syntax is `gzip_breach_guard on | off;`, the default is `off`, and it goes in `http`, `server`,
+`location` and `if` in `location`.
+
+With it on, a response is not compressed, also not by nginx's own gzip, if the request has a `Cookie` or
+`Authorization` header and no single `Sec-Fetch-Site` header that says exactly `same-origin` or `none`.
+Browsers set that header themselves, also after a redirect, and the scripts of a page cannot forge it.
+Everything else is compressed as before, and `Vary: Accept-Encoding` is still sent.
+
+The location that sends the response decides. If `try_files`, `error_page`, a rewrite or a
+`location ~ \.php$` takes a request to another location, turn it on there too, or for the whole server.
+In a page that uses SSI, the location of the main request decides, also for the included parts.
+
+It is not complete protection. It does not cover:
+
+- requests from your own site, so a script injected there (XSS) or text that a visitor stored on it
+- logins by IP address or client certificate
+- the `zstd` and `brotli` filter modules, which go first and compress anyway
+- `gzip_static`, which sends the `.gz` file as it is
+- an upstream that sends gzip itself
+
+The cost: a visitor with any cookie who comes from another site, for example from a search result, who
+uses plain HTTP, or whose browser does not send `Sec-Fetch-Site`, gets that response uncompressed. So do
+API clients, scripts and apps that send a cookie or `Authorization` but no `Sec-Fetch-Site`, and such
+requests between subdomains of one site.
+
+#### With configuration alone
+
+You can get much the same from a `map` that marks those responses with `Cache-Control: no-transform`,
+which this module leaves alone. Put this in the `http` block:
+
+```nginx
+map "$http_sec_fetch_site|$http_cookie$http_authorization" $breach_cache_control {
+    default                   "no-transform";
+    "~^[^|]*\|$"              "";  # no cookie and no password
+    "~^(same-origin|none)\|"  "";  # from your own site, or typed in by the user
+}
+add_header Cache-Control $breach_cache_control always;
+```
+
+It differs from the directive:
+
+- It needs this module, because nginx's own gzip compresses such a response anyway.
+- It also covers the [zstd filter module](https://github.com/myguard-labs/nginx-zstd-module), but not
+  [ngx_brotli](https://github.com/google/ngx_brotli). It covers neither `gzip_static` nor an upstream that
+  sends gzip itself.
+- The header reaches browsers and caches, and asks them not to change the body either. A `Cache-Control`
+  header that the response already has stays, as a line of its own.
+- This module adds no `Vary: Accept-Encoding` to these responses.
+- An empty `Cookie` header counts as none.
+- A `server` or `location` with an `add_header` of its own does not inherit this one. Repeat the line there.
+  What counts is the location that sends the response, also after `try_files` or a rewrite.
 
 ## Memory
 
