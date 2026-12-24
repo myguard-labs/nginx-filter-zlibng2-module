@@ -35,6 +35,12 @@ def literal(index, value):
     return name + bytes([len(value)]) + value.encode()
 
 
+def field(name, value):
+    """A header without the dynamic table, its name written out."""
+    assert len(name) < 127 and len(value) < 127
+    return b"\0" + bytes([len(name)]) + name.encode() + bytes([len(value)]) + value.encode()
+
+
 class H2:
     """As much of HTTP/2 over cleartext, with prior knowledge, as these tests need."""
 
@@ -55,10 +61,12 @@ class H2:
         head = struct.pack("!I", len(payload))[1:] + struct.pack("!BBI", kind, flags, stream)
         self.sock.sendall(head + payload)
 
-    def request(self, path):
+    def request(self, path, headers=()):
+        """A GET from a client that takes gzip. headers are pairs, with lower-case names."""
         stream, self.next_id = self.next_id, self.next_id + 2
         # :method GET and :scheme http are whole entries of the static table.
         block = b"\x82\x86" + literal(4, path) + literal(1, "test") + literal(16, "gzip")
+        block += b"".join(field(name, value) for name, value in headers)
         self.streams[stream] = {"body": b"", "window": self.window, "done": False, "headers": b""}
         self.send(HEADERS, END_STREAM | END_HEADERS, stream, block)
         return stream
