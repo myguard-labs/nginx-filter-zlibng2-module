@@ -57,10 +57,10 @@ declare -A RESOLVED_SHA RESOLVED_TAG
 # Collect every distinct owner/repo@sha # tag triple across .github/.
 # `uses:` values may carry a subpath (github/codeql-action/init), which is NOT
 # part of the repo for API purposes -- strip it to the first two segments.
-mapfile -t PINS < <(
-    grep -rhoE 'uses: [^ ]+@[0-9a-f]{40} # [^ ]+' .github/ \
-        | sed -E 's/^uses: //' | sort -u
-)
+# grep first, by itself: its 1 means nothing found, anything higher is an error.
+found="$(grep -rhoE 'uses: [^ ]+@[0-9a-f]{40} # [^ ]+' .github/)" || [ "$?" -eq 1 ] \
+    || { echo "FATAL: grep could not read .github/" >&2; exit 1; }
+mapfile -t PINS < <(printf '%s' "$found" | sed -E 's/^uses: //' | sort -u)
 
 if [ "${#PINS[@]}" -eq 0 ]; then
     echo "no sha-pinned actions found"
@@ -93,10 +93,11 @@ for pin in "${PINS[@]}"; do
             RESOLVED_SHA[$line]="-"; RESOLVED_TAG[$line]="-"
             continue
         fi
-        # Only vN, vN.N and so on name a version.
-        versions="$(printf '%s\n' "$releases" | grep -E '^v?[0-9]+(\.[0-9]+)*$' || true)"
+        # Only vN, vN.N and so on name a version, with or without +build metadata.
+        versions="$(printf '%s\n' "$releases" \
+            | grep -E '^v?[0-9]+(\.[0-9]+)*(\+[0-9A-Za-z.-]+)?$' || true)"
         newest_in_major="$(printf '%s\n' "$versions" \
-            | { grep -E "^v?${major}(\.|$)" || true; } | highest)"
+            | { grep -E "^v?${major}([.+]|$)" || true; } | highest)"
         newest_any="$(printf '%s\n' "$versions" | highest)"
 
         if [ -z "$newest_in_major" ]; then
@@ -130,7 +131,7 @@ for pin in "${PINS[@]}"; do
         RESOLVED_TAG[$line]="$newest_in_major"
 
         newest_major="${newest_any#v}"
-        if [ "${newest_major%%.*}" -gt "$major" ]; then
+        if [ "${newest_major%%[.+]*}" -gt "$major" ]; then
             NOTES+=("$repo: newer MAJOR available ($newest_any) -- bump by hand, it may break")
         fi
     fi
@@ -150,12 +151,13 @@ for pin in "${PINS[@]}"; do
     [ "$DRY_RUN" = 1 ] && continue
 
     # Rewrite sha AND comment as one unit. Anchored on the exact old sha so a
-    # second action pinned to a different sha in the same file is untouched.
+    # second action pinned to a different sha in the same file is untouched, and on
+    # the whole tag, so "# v5" does not match inside "# v5.0.1".
     # `--` before the paths: a filename could otherwise be read as an option.
     while IFS= read -r f; do
         # From the environment: a tag is upstream's text, not Perl code.
         old="$path@$sha # $tag" new="$path@$new_sha # $new_tag" \
-            perl -pi -e 's/\Q$ENV{old}\E/$ENV{new}/g' "$f"
+            perl -pi -e 's/\Q$ENV{old}\E(?=\s|$)/$ENV{new}/g' "$f"
     done < <(grep -rlF "$path@$sha" .github/ -- 2>/dev/null || grep -rlF "$path@$sha" .github/)
 done
 

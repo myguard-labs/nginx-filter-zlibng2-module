@@ -104,12 +104,13 @@ cp ci/tools/bump-actions.sh ci/tools/bump-tools.sh "$bump/ci/tools/"
 old_sha="$(printf '%040d' 1)" tag_sha="$(printf '%040d' 2)" commit_sha="$(printf '%040d' 3)"
 printf '      - uses: actions/checkout@%s # v5\n' "$old_sha" > "$bump/pin.orig"
 # The stub lists releases in the order given. One call gives at most one page;
-# only --paginate gives them all.
+# only --paginate gives them all. With STUB_JSON it runs the -q filter on that.
 cat > "$bump/bin/gh" <<'STUB'
 #!/bin/sh
 case "$1 $2" in
     "release list") printf '%s\n' $STUB_RELEASES | head -n 40; exit "${STUB_LIST_RC:-0}" ;;
-    "api --paginate") printf '%s\n' $STUB_RELEASES; exit "${STUB_LIST_RC:-0}" ;;
+    "api --paginate") [ -z "$STUB_JSON" ] || { printf '%s\n' "$STUB_JSON" | jq -r "$5"; exit; }
+        printf '%s\n' $STUB_RELEASES; exit "${STUB_LIST_RC:-0}" ;;
     "api repos/actions/checkout/releases"*) printf '%s\n' $STUB_RELEASES | head -n 100 ;;
     "api repos/actions/checkout/git/ref/tags/v5."*) echo "$STUB_REF"; exit "${STUB_RC:-0}" ;;
     "api repos/actions/checkout/git/tags/"*) echo "commit $STUB_COMMIT" ;;
@@ -145,6 +146,25 @@ releases_ 0 "newer MAJOR available (v7.0.0)" v5 "v7.0.0 $many v5.1.0" 0 \
     "$commit_sha # v5.1.0" "the pinned major is found beyond the first pages"
 releases_ 1 "the release list could not be read" v5 "v5.1.0" 1 \
     "$old_sha # v5" "a failing release list is not an empty one"
+releases_ 0 "(v5.2.0+build.1)" v5 "v5.1.0 v5.2.0+build.1" 0 \
+    "$commit_sha # v5.2.0+build.1" "a release with build metadata counts"
+STUB_JSON='[{"tag_name":"v5.3.0","draft":true},{"tag_name":"v5.2.0","prerelease":true},
+    {"tag_name":"v5.1.0"}]' releases_ 0 "(v5.1.0)" v5 "" 0 \
+    "$commit_sha # v5.1.0" "drafts and pre-releases are left out"
+# The same action and sha under a tag and under a longer one that starts with it.
+printf '      - uses: actions/checkout@%s # %s\n' "$old_sha" v5 "$old_sha" v5.0.1 \
+    > "$bump/.github/workflows/x.yml"
+case_ 0 "bump-actions: a tag and a longer one" env "PATH=$bump/bin:$PATH" STUB_RELEASES=v5.1.0 \
+    "STUB_REF=commit $commit_sha" "$bump/ci/tools/bump-actions.sh"
+case_ 0 "bump-actions: a tag and a longer one, pins" \
+    test "$(grep -c "@$commit_sha # v5\.1\.0\$" "$bump/.github/workflows/x.yml")" = 2
+
+# grep's error is not "no pins found": here it has no .github/ to read.
+mkdir -p "$bump/nogithub/ci/tools"
+cp ci/tools/bump-actions.sh "$bump/nogithub/ci/tools/"
+case_ 1 "bump-actions: an unreadable .github/ stops it" \
+    says_ "could not read .github/" env "PATH=$bump/bin:$PATH" \
+    "$bump/nogithub/ci/tools/bump-actions.sh" --dry-run
 
 printf '#!/bin/sh\necho %s\n' "'{\"info\": {\"version\": \"2.0.0\"}}'" > "$bump/bin/curl"
 chmod +x "$bump/bin/curl"
