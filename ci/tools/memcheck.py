@@ -36,7 +36,10 @@ CHECKED = {
         ["Flush", "NoBuffer", "PoolMemory", "SmallBody", "Tls"],
         ["SlowClient"],
     ],
-    **{name: [[]] for name in ("header", "cache", "coexist", "http2", "proxy_cache", "acme")},
+    **{
+        name: [[]]
+        for name in ("header", "breach_guard", "cache", "coexist", "http2", "proxy_cache", "acme")
+    },
     "memory": [["Lifecycle"]],
 }
 # Left out on purpose: FlatMemory measures the process.

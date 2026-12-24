@@ -77,9 +77,9 @@ def wait_for(condition, what, seconds=10):
 class Nginx:
     """One nginx with a single worker on a free loopback port.
 
-    add_cleanup takes its stop(); without one, the caller stops it. The module has no
-    directives, so the same configuration works without it; nginx's own gzip then does
-    the work.
+    add_cleanup takes its stop(); without one, the caller stops it. Without
+    gzip_breach_guard, the module's only directive, the same configuration works without
+    the module; nginx's own gzip then does the work.
     """
 
     def __init__(self, http, root, add_cleanup=None, module=True, listen="", outer=""):
@@ -379,14 +379,16 @@ def unpacks_in_window(data, bits):
 
 
 def connect(port, path, headers=(), method="GET", version="1.1", receive_buffer=None):
-    """Sends a request and returns the socket."""
+    """Sends a request and returns the socket. The headers are a dict, or pairs if a name
+    comes more than once."""
     sock = socket.socket()
     if receive_buffer:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, receive_buffer)
     sock.settimeout(30)
     sock.connect(("127.0.0.1", port))
+    pairs = headers.items() if isinstance(headers, dict) else headers
     lines = [f"{method} {path} HTTP/{version}", "Host: test", "Connection: close"]
-    lines += [f"{name}: {value}" for name, value in dict(headers).items()]
+    lines += [f"{name}: {value}" for name, value in pairs]
     sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
     return sock
 

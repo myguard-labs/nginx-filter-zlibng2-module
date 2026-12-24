@@ -24,7 +24,7 @@ export NGINX_BIN MODULE_SO
 TARGET="$(rustc -vV | sed -n "s/^host: //p")"
 # The test files that need a server, each ci/t/test_<name>.py. memory is first: it
 # is long, and the test stage starts its parts in this order.
-REQUEST_TESTS=(memory body cache coexist comparison header config harness http2 proxy_cache acme)
+REQUEST_TESTS=(memory body cache coexist comparison header breach_guard config harness http2 proxy_cache acme)
 # Memory for one part of the test stage, a module build being the largest.
 PART_MIB=768
 
