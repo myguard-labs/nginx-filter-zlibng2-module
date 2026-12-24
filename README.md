@@ -117,11 +117,11 @@ enough: it keeps the old code, as with every dynamic module.
 
 ### Compiler options
 
-GCC is the default. If you set `CFLAGS`, as the build tools of distributions do, add
-`-flto=auto -ffat-lto-objects` to it. Your `CFLAGS` replace the ones of this project, and without these
-two options the module still works but takes up to 4% more CPU time. Cargo does not compile zlib-ng again
-when only `CC` or `CFLAGS` change. So run `cargo clean` after you change one of them, and before you build in
-a `target` directory from before this project set `CFLAGS` itself.
+GCC is the default, and clang is supported too. If you set `CFLAGS`, as the build tools of distributions
+do, add `-flto=auto -ffat-lto-objects` to it. Your `CFLAGS` replace the ones of this project, and without
+these two options the module still works but takes up to 4% more CPU time. Cargo does not compile zlib-ng
+again when only `CC` or `CFLAGS` change. So run `cargo clean` after you change one of them, and before you
+build in a `target` directory from before this project set `CFLAGS` itself.
 
 You can also let clang optimise the C and the Rust code together:
 
