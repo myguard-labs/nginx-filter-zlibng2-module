@@ -10,6 +10,7 @@ from pathlib import Path
 
 import harness
 from harness import GZIP, Nginx, Upstream, fetch, gunzip, wait_for, web_root
+from test_breach_guard import readme_example
 
 BOTH = {"Accept-Encoding": "gzip, zstd"}
 # Built by ci/tools/build-filter.sh zstd.
@@ -360,6 +361,35 @@ class GunzipAndLog(Case):
                 return False
 
         wait_for(logged, "the request in the gzipped access log")
+
+
+class BreachGuard(Case):
+    """The README's two ways against BREACH, next to zstd and brotli."""
+
+    def test_filters(self):
+        root = web_root({"page.html": LINES}, self.addCleanup)
+        headers = {"Cookie": "a=1", "Sec-Fetch-Site": "cross-site"}
+        for way, server, outer, zstd in (
+            ("directive", "gzip_breach_guard on;", "", "zstd"),
+            ("map", "", readme_example(1), None),
+        ):
+            with load_order(ZSTD_SO, BROTLI_SO, harness.MODULE_SO):
+                nginx = Nginx(
+                    "zstd on; brotli on; " + server,
+                    root,
+                    self.addCleanup,
+                    outer="gzip on;\n" + outer,
+                )
+            for accept, expected in (("gzip, zstd", zstd), ("gzip, br", "br")):
+                with self.subTest(way=way, accept=accept):
+                    response = fetch(
+                        nginx.port, "/page.html", {**headers, "Accept-Encoding": accept}
+                    )
+                    if expected:
+                        self.once(response, expected)
+                    else:
+                        # The zstd filter sends Vary itself.
+                        self.plain(response, LINES, varies=True)
 
 
 if __name__ == "__main__":

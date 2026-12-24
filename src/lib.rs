@@ -3,25 +3,28 @@
 
 //! nginx dynamic module: gzip responses with zlib-ng.
 //!
-//! It has no directives of its own, but does what nginx's gzip directives say.
+//! It does what nginx's gzip directives say, and has one directive of its own,
+//! `gzip_breach_guard`.
 
 mod cache;
 mod filter;
 
 use core::ffi::{c_char, c_void};
-use core::mem::size_of;
+use core::mem::{offset_of, size_of};
 use core::ptr;
 
 use nginx_sys::{
-    NGX_HTTP_LOC_CONF_OFFSET, NGX_HTTP_MODULE, NGX_LOG_EMERG, NGX_OK, ngx_array_t, ngx_bufs_t,
-    ngx_command_t, ngx_conf_set_bufs_slot, ngx_conf_set_flag_slot, ngx_conf_set_num_slot,
-    ngx_conf_set_size_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_hash_key_t, ngx_hash_t,
-    ngx_http_conf_ctx_t, ngx_http_core_loc_conf_t, ngx_http_core_main_conf_t, ngx_http_core_module,
-    ngx_http_html_default_types, ngx_http_merge_types, ngx_http_module_t, ngx_http_types_slot,
-    ngx_http_variable_t, ngx_int_t, ngx_module_t, ngx_pcalloc,
+    NGX_CONF_FLAG, NGX_CONF_UNSET, NGX_HTTP_LIF_CONF, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_HTTP_MAIN_CONF, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_LOG_EMERG, NGX_OK, ngx_array_t,
+    ngx_bufs_t, ngx_command_t, ngx_conf_set_bufs_slot, ngx_conf_set_flag_slot,
+    ngx_conf_set_num_slot, ngx_conf_set_size_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t,
+    ngx_hash_key_t, ngx_hash_t, ngx_http_conf_ctx_t, ngx_http_core_loc_conf_t,
+    ngx_http_core_main_conf_t, ngx_http_core_module, ngx_http_html_default_types,
+    ngx_http_merge_types, ngx_http_module_t, ngx_http_types_slot, ngx_http_variable_t, ngx_int_t,
+    ngx_module_t, ngx_pcalloc, ngx_uint_t,
 };
 use ngx::core::NGX_CONF_ERROR;
-use ngx::ngx_conf_log_error;
+use ngx::{ngx_conf_log_error, ngx_string};
 
 const _: () = assert!(
     nginx_sys::nginx_version >= 1_026_003,
@@ -40,7 +43,8 @@ unsafe extern "C" {
     static mut ngx_http_gzip_filter_module: ngx_module_t;
 }
 
-/// Location configuration: the gzip module's settings for the same location.
+/// Location configuration: the gzip module's settings for the same location, and
+/// `gzip_breach_guard`.
 struct LocConf {
     /// The gzip module's own configuration, of a type it keeps private.
     gzip: *mut c_void,
@@ -55,7 +59,26 @@ struct LocConf {
     no_buffer: ngx_flag_t,
     buffers: ngx_bufs_t,
     types: ngx_hash_t,
+    /// `gzip_breach_guard`. `NGX_CONF_UNSET` until the merge, if this block does not say.
+    breach_guard: ngx_flag_t,
 }
+
+/// `gzip_breach_guard on | off`, wherever `gzip` can be.
+static mut COMMANDS: [ngx_command_t; 2] = [
+    ngx_command_t {
+        name: ngx_string!("gzip_breach_guard"),
+        type_: (NGX_HTTP_MAIN_CONF
+            | NGX_HTTP_SRV_CONF
+            | NGX_HTTP_LOC_CONF
+            | NGX_HTTP_LIF_CONF
+            | NGX_CONF_FLAG) as ngx_uint_t,
+        set: Some(ngx_conf_set_flag_slot),
+        conf: NGX_HTTP_LOC_CONF_OFFSET,
+        offset: offset_of!(LocConf, breach_guard),
+        post: ptr::null_mut(),
+    },
+    ngx_command_t::empty(),
+];
 
 static CTX: ngx_http_module_t = ngx_http_module_t {
     preconfiguration: None,
@@ -71,7 +94,13 @@ static CTX: ngx_http_module_t = ngx_http_module_t {
 unsafe extern "C" fn create_loc_conf(cf: *mut ngx_conf_t) -> *mut c_void {
     // SAFETY: nginx passes a live configuration with a valid pool. Zeroed memory
     // is a valid LocConf: integers, null pointers and an empty hash.
-    unsafe { ngx_pcalloc((*cf).pool, size_of::<LocConf>()) }
+    unsafe {
+        let conf: *mut LocConf = ngx_pcalloc((*cf).pool, size_of::<LocConf>()).cast();
+        if !conf.is_null() {
+            (*conf).breach_guard = NGX_CONF_UNSET;
+        }
+        conf.cast()
+    }
 }
 
 /// A module's location configuration for the block that nginx is working on.
@@ -154,6 +183,13 @@ unsafe fn merge(cf: *mut ngx_conf_t, prev: *mut LocConf, conf: *mut LocConf) -> 
         let gzip = current_conf(cf, &raw const ngx_http_gzip_filter_module);
         // A location in the block that Angie adds is merged with it, and reads this.
         (*conf).gzip = gzip;
+        if (*conf).breach_guard == NGX_CONF_UNSET {
+            // The http block itself is never merged, so its value can be unset too.
+            (*conf).breach_guard = match (*prev).breach_guard {
+                NGX_CONF_UNSET => 0,
+                inherited => inherited,
+            };
+        }
         if ptr::eq(prev, conf) {
             return Some(());
         }
@@ -232,6 +268,7 @@ unsafe extern "C" fn exit_process(_cycle: *mut ngx_cycle_t) {
 #[unsafe(no_mangle)]
 pub static mut ngx_http_zlibng_filter_module: ngx_module_t = ngx_module_t {
     ctx: ptr::addr_of!(CTX).cast_mut().cast(),
+    commands: (&raw mut COMMANDS).cast(),
     type_: NGX_HTTP_MODULE as _,
     exit_process: Some(exit_process),
     ..ngx_module_t::default()

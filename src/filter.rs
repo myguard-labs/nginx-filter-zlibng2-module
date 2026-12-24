@@ -30,6 +30,7 @@ use nginx_sys::{
     ngx_list_push, ngx_log_t, ngx_pcalloc, ngx_pnalloc, ngx_pool_cleanup_add, ngx_pool_t,
     ngx_sprintf, ngx_str_t, ngx_table_elt_t, ngx_uint_t,
 };
+use ngx::http::list_iterator;
 use ngx::{ngx_log_error, ngx_string};
 
 use crate::cache::{self, Compressor};
@@ -156,11 +157,15 @@ unsafe extern "C" fn filter_header(r: *mut ngx_http_request_t) -> ngx_int_t {
         contained(r, "header filter", || {
             if compressible(r) {
                 if fixed(r) {
+                    // No client gets another body, so nginx sends no Vary.
                     return pass_unchanged(r);
                 }
                 // From here on the answer depends on the client, so nginx sends Vary,
                 // even if this client gets the plain body.
                 if zlibng_accepted(r) != 0 {
+                    if (*loc_conf(r)).breach_guard != 0 && may_leak(r) {
+                        return pass_unchanged(r);
+                    }
                     start(r)?;
                 }
             }
@@ -265,6 +270,31 @@ fn no_transform(value: &[u8]) -> bool {
         .any(|name| name.trim_ascii().eq_ignore_ascii_case(b"no-transform"))
 }
 
+/// For `gzip_breach_guard`: whether another site may have made the browser send this
+/// request, with the visitor's cookies or password. The response can then hold a secret
+/// next to text which that site chose, and its compressed length tells how much the two
+/// are alike (the BREACH attack). Anything but a clear no is a yes.
+unsafe fn may_leak(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: r is live, see the module comment, and so is its main request, whose
+    // headers are the ones that the client sent. nginx changes none of them now.
+    let input = unsafe { &(*(*r).main).headers_in };
+    // nginx fills these in whatever the letter case of the name, and joins or links the
+    // cookies of a request with more than one.
+    if input.cookie.is_null() && input.authorization.is_null() {
+        return false;
+    }
+    // SAFETY: this is nginx's list of request headers.
+    let mut sites = unsafe { list_iterator(&input.headers) }
+        .filter(|(name, _)| name.as_bytes().eq_ignore_ascii_case(b"Sec-Fetch-Site"))
+        .map(|(_, site)| site.as_bytes());
+    // Browsers send it once, in lower case, and scripts cannot set it. "none" is for
+    // what the visitor did: a bookmark, or an address typed in.
+    !matches!(
+        (sites.next(), sites.next()),
+        (Some(b"same-origin" | b"none"), None)
+    )
+}
+
 /// The header for a content coding. nginx does not send a header with hash 0.
 fn content_encoding(hash: ngx_uint_t, coding: ngx_str_t) -> ngx_table_elt_t {
     ngx_table_elt_t {
@@ -277,8 +307,9 @@ fn content_encoding(hash: ngx_uint_t, coding: ngx_str_t) -> ngx_table_elt_t {
 }
 
 /// Sends the headers on so that stock gzip, which comes later, leaves the response
-/// alone too. It would send Vary even without compressing, but no client gets another
-/// body. It skips a response with a content coding, so it sees one, which is not sent.
+/// alone too. It would ask for Vary even without compressing, and that is up to the
+/// caller here. It skips a response with a content coding, so it sees one, which is not
+/// sent.
 unsafe fn pass_unchanged(r: *mut ngx_http_request_t) -> Result<ngx_int_t, Failed> {
     let mut identity = content_encoding(0, ngx_string!("identity"));
     // SAFETY: r is live, and the pointer to identity is gone before this returns.
