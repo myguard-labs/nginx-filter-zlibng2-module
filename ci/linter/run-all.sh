@@ -3,7 +3,8 @@
 #
 # Usage:
 #   ci/linter/run-all.sh                 lint every tracked file
-#   ci/linter/run-all.sh --staged        lint only staged files (hook mode)
+#   ci/linter/run-all.sh --staged        hook mode: the index picks the files, but they
+#                                        are read from disk, unstaged edits included
 #   ci/linter/run-all.sh --list          list the checks and exit
 #   ci/linter/run-all.sh <file>...       lint exactly these files
 #
@@ -13,7 +14,7 @@
 #   LINT_SKIP_SEMGREP=1       leave out Semgrep in lint-c.sh
 #   LINT_JOBS=N               checkers at once (default 0 = all)
 #
-# Exit: 0 all clean, 1 findings, 2 a linter is missing or nothing was selected.
+# Exit: 0 all clean, 1 findings, 2 a linter is missing or LINT_ONLY has an unknown name.
 # A new lint-<name>.sh is picked up by its name; without files to check it exits 0.
 
 set -uo pipefail
@@ -29,7 +30,7 @@ for a in "$@"; do
         --staged) MODE=staged ;;
         --all)    MODE=all ;;
         --list)   ls ci/linter/lint-*.sh; exit 0 ;;
-        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         *)        FILES+=("$a") ;;
     esac
 done
@@ -57,6 +58,13 @@ if [ "${#SEL[@]}" -eq 0 ]; then
     fi
     exit 2
 fi
+# One unknown name beside a valid one is a typo too, not something to skip.
+for n in ${LINT_ONLY:-}; do
+    if [[ " ${ALL[*]} " != *" $n "* ]]; then
+        echo "unknown checker in LINT_ONLY: $n; known: ${ALL[*]}" >&2
+        exit 2
+    fi
+done
 
 JOBS="${LINT_JOBS:-0}"
 [ "$JOBS" -eq 0 ] 2>/dev/null && JOBS="${#SEL[@]}"

@@ -97,6 +97,13 @@ says_() {
         printf "%s\n" "$out" | grep -qF -- "$0" || exit 9; exit "$got"' "$@"
 }
 
+# A typo beside a valid name must not be skipped; and --staged says what it reads.
+case_ 2 "an unknown name beside a valid one in LINT_ONLY" \
+    says_ "unknown checker in LINT_ONLY: nosuchchecker" \
+    env LINT_ONLY="sh nosuchchecker" ci/linter/run-all.sh
+case_ 0 "--help: --staged reads from disk" \
+    says_ "are read from disk" ci/linter/run-all.sh --help
+
 # The bump scripts, on a copy of the tree with a stub for the network.
 bump="$badroot/bump"
 mkdir -p "$bump/ci/tools" "$bump/ci/linter" "$bump/.github/workflows" "$bump/bin"
