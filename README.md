@@ -1,5 +1,7 @@
 # nginx-filter-zlibng2-module
 
+Note: this module will receive no further updates, only hotfixes. we continue the work in https://github.com/myguard-labs/nginx-autocompress-module. PR's are welcome though.
+
 This module makes gzip in nginx faster. Pages of 16 KiB and up take about a quarter less CPU time.
 In our tests, text over 1 KiB also came out 3 to 7% smaller.
 
@@ -57,7 +59,6 @@ These are the differences. Plain nginx wins a few of them.
 | Memory per compressor | about 264 KiB, less for a short response of known length | about 422 KiB | about 340 KiB |
 | Idle compressors per worker | none | none | up to 16, about 5.4 MiB; fewer after a peak |
 | Stream that has no data yet, with `proxy_buffering off` | already holds a compressor | already holds a compressor | holds none until the first data |
-| Out of memory | the request ends | the request ends | the request ends, very rarely the worker |
 | **Correct responses** | | | |
 | `Cache-Control: no-transform` | compressed anyway | compressed anyway | left alone |
 | `Content-Digest`, `Repr-Digest`, `Digest`, `Content-MD5` | compressed, so the checksum is wrong | compressed, so the checksum is wrong | left alone, so the checksum stays right |
@@ -79,8 +80,7 @@ nginx 1.31.11 and with the patch for nginx 1.30.0. The sizes come from ten text 
 
 You need:
 
-- nginx 1.26.3 or later, or Angie, built with its normal gzip module. We test on amd64. We do not test
-  on arm64.
+- nginx 1.26.3 or later, or Angie, built with its normal gzip module. 
 - Rust 1.85 or later.
 - A C compiler, `make`, `cmake`, `clang` with libclang, and the PCRE2 and zlib headers. On Debian or
   Ubuntu:
@@ -109,12 +109,6 @@ top of `nginx.conf`:
 load_module /path/to/libngx_http_zlibng_filter_module.so;
 ```
 
-If the module does not fit, nginx will not start. If nginx's gzip has changed in a way the module does not
-understand, nginx will not start either, and the error names the directive.
-
-To update the module, replace the file and restart nginx, or do a binary upgrade. A reload is not enough.
-It keeps the old code, as it does with every dynamic module.
-
 ### Compiler options
 
 The default compiler is GCC, and a plain `cargo build` sets the right options for it. Most people need
@@ -127,16 +121,6 @@ Run `cargo clean` after you change `CC` or `CFLAGS`. Cargo does not rebuild zlib
 if your `target` directory is from a checkout that did not set `CFLAGS` yet.
 
 Clang works as well, and it can optimise the C and the Rust together:
-
-```sh
-CC=clang CFLAGS=-flto RUSTFLAGS=-Clinker-plugin-lto NGINX_BUILD_DIR=/path/to/nginx-source/objs \
-    cargo build --locked --release --target x86_64-unknown-linux-gnu
-```
-
-This puts the module in `target/x86_64-unknown-linux-gnu/release/`. It needs amd64, Rust 1.94 or later from
-rustup, and a clang no newer than the LLVM in your Rust. Rust 1.94 has LLVM 21 and Rust 1.99 has LLVM 23.
-Check yours with `clang --version` and `rustc -vV`. We tested clang 18, 21 and 23. If the parts do not fit,
-the build stops with an error.
 
 This is the CPU time per response, compared with the GCC build:
 
@@ -361,41 +345,7 @@ go of the ones it does not need, at most one for every 1024 compressed responses
 what it has.
 
 Memory can run out under a hard limit such as `ulimit -v` or `vm.overcommit_memory=2`. Then, as a rule, only that
-request ends, and the error log says "no memory for a compressor". Very rarely the whole worker ends. nginx then
-starts a new one.
-
-## Performance
-
-This is the CPU time that an nginx worker spends on one response, and the size of that response. Both sides use
-`gzip on` and nginx's default settings.
-
-| Page | Size: nginx | Size: module | CPU: nginx | CPU: module | CPU ratio |
-| --- | --- | --- | --- | --- | --- |
-| 4 KiB | 1,805 B | 1,751 B | 30.2 us | 25.5 us | 0.86 |
-| 16 KiB | 6,405 B | 6,072 B | 129.1 us | 85.0 us | 0.68 |
-| 64 KiB | 24,041 B | 22,559 B | 542.2 us | 404.6 us | 0.75 |
-| 256 KiB | 93,655 B | 87,365 B | 2,219.2 us | 1,651.3 us | 0.74 |
-
-A ratio of 0.75 means a quarter less CPU time. It is the median of paired samples, so it can differ a little from
-one time divided by the other.
-
-The machine was busy with other work, so we ran it three times. The ratio was 0.82 to 0.86 at 4 KiB, 0.68 to 0.71
-at 16 KiB, 0.75 to 0.76 at 64 KiB and 0.73 to 0.75 at 256 KiB. The sizes were the same every time.
-
-Pages of up to 1 KiB are a trade. By default they take less time and come out larger. With `gzip_comp_level 2`
-they cost about what they cost in plain nginx, in time and in bytes:
-
-| Page | Size: nginx | Size: default | Size: level 2 | CPU ratio: default | CPU ratio: level 2 |
-| --- | --- | --- | --- | --- | --- |
-| 256 B | 207 B | 242 B | 204 B | 0.88 | 1.06 |
-| 512 B | 334 B | 426 B | 334 B | 0.79 | 1.00 |
-| 1 KiB | 556 B | 737 B | 550 B | 0.75 | 0.96 |
-
-Text that hardly repeats grows more. 1,000 random hex digits came out at about 1,010 bytes by default and at
-about 550 with level 2. With few response headers, 1,010 bytes still fit in one network packet.
-
-We measured with generated HTML over one keep-alive connection, with one worker on one core of an Intel i9-14900HX.
-We used nginx 1.31.11, zlib 1.3.2 and zlib-ng 2.3.3. Your pages and your machine will give other numbers.
+request ends, and the error log says "no memory for a compressor". 
 
 ## License
 
