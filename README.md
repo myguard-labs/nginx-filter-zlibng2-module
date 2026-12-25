@@ -1,13 +1,15 @@
 # nginx-filter-zlibng2-module
 
-If your nginx sends gzip responses, this module does that work with about a quarter less CPU
-time for pages of 16 KiB and up, and most of those pages also come out a little smaller. It
-replaces the old zlib code behind nginx's `gzip` with
-[zlib-ng](https://github.com/zlib-ng/zlib-ng), a modern and faster fork of it. You do
-not have to patch nginx or learn new directives: load one file and the `gzip` settings you
-already have keep working. Take the file out again and you are back to plain nginx. Along the
-way it fixes a few things that nginx's own gzip gets wrong, such as checksums that no longer
-match the body and caches that are not told a response depends on the client.
+This module makes gzip in nginx faster. Pages of 16 KiB and up take about a quarter less CPU time.
+In our tests, text over 1 KiB also came out 3 to 7% smaller.
+
+nginx compresses with zlib. This module compresses with [zlib-ng](https://github.com/zlib-ng/zlib-ng),
+a newer and faster fork of it. You do not patch nginx. You load one file, and the `gzip` settings you
+have keep working. Remove it and you have plain nginx again.
+
+It also fixes some things that nginx's own gzip gets wrong. nginx compresses a page and leaves the old
+checksum in the header. Unless you set `gzip_vary on`, it does not tell caches that the page depends on the
+client. This module gets both right.
 
 [![CI](https://github.com/myguard-labs/nginx-filter-zlibng2-module/actions/workflows/ci.yml/badge.svg)](https://github.com/myguard-labs/nginx-filter-zlibng2-module/actions/workflows/ci.yml)
 [![Lint](https://github.com/myguard-labs/nginx-filter-zlibng2-module/actions/workflows/lint.yml/badge.svg)](https://github.com/myguard-labs/nginx-filter-zlibng2-module/actions/workflows/lint.yml)
@@ -20,11 +22,9 @@ match the body and caches that are not told a response depends on the client.
 [![CI Deep](https://github.com/myguard-labs/nginx-filter-zlibng2-module/actions/workflows/ci-deep.yml/badge.svg)](https://github.com/myguard-labs/nginx-filter-zlibng2-module/actions/workflows/ci-deep.yml)
 [![Bump versions](https://github.com/myguard-labs/nginx-filter-zlibng2-module/actions/workflows/bump.yml/badge.svg)](https://github.com/myguard-labs/nginx-filter-zlibng2-module/actions/workflows/bump.yml)
 
-It is a dynamic module for nginx and [Angie](https://angie.software/), written in Rust with a
-little C.
+It is a dynamic module for nginx and [Angie](https://angie.software/), written in Rust with a little C.
 
-**This is still early development.** Try it on a test server before you trust it with a busy
-site.
+**It is young.** Try it on a test server before you put it on a busy site.
 
 - [How it compares](#how-it-compares)
 - [Install](#install)
@@ -35,10 +35,11 @@ site.
 
 ## How it compares
 
-There are two ways to get zlib-ng into nginx: this module, or the
-[patch from the zlib-ng project](https://github.com/zlib-ng/patches/tree/master/nginx). The
-patch links nginx itself to zlib-ng and leaves the rest of nginx's gzip code as it is. Here
-is everything that differs, including the few points where plain nginx is the better choice.
+There are two ways to get zlib-ng into nginx. One is this module. The other is the
+[patch from the zlib-ng project](https://github.com/zlib-ng/patches/tree/master/nginx). The patch links
+nginx itself to zlib-ng and leaves the rest of its gzip code alone.
+
+These are the differences. Plain nginx wins a few of them.
 
 | | nginx | nginx with the patch | nginx with this module |
 | --- | --- | --- | --- |
@@ -60,7 +61,7 @@ is everything that differs, including the few points where plain nginx is the be
 | **Correct responses** | | | |
 | `Cache-Control: no-transform` | compressed anyway | compressed anyway | left alone |
 | `Content-Digest`, `Repr-Digest`, `Digest`, `Content-MD5` | compressed, so the checksum is wrong | compressed, so the checksum is wrong | left alone, so the checksum stays right |
-| `Vary: Accept-Encoding`, also for `gunzip` and `gzip_static` | only with `gzip_vary on` | only with `gzip_vary on` | always where `gzip` is on |
+| `Vary: Accept-Encoding`, also for `gunzip` and `gzip_static` | only with `gzip_vary on` | only with `gzip_vary on` | without `gzip_vary`, where `gzip` is on |
 | `gzip_static on` looks for the `.gz` file for a client without gzip | only with `gzip_vary on` | only with `gzip_vary on` | always where `gzip` is on |
 | **Directives** | | | |
 | `gzip_no_buffer on` | damages larger responses | damages larger responses | works |
@@ -70,28 +71,27 @@ is everything that differs, including the few points where plain nginx is the be
 | `gzip_hash` | works | no effect at level 1 | ignored |
 | `postpone_gzipping` | works | works | ignored |
 
-A `gzip` directive that is not in the table does the same in all three. The comparison comes from
-the source code and from tests with nginx 1.31.11 and the patch for nginx 1.30.0. The sizes come
-from ten text files of 512 bytes to 256 KiB; other data can turn out differently.
+Every other `gzip` directive does the same in all three. We read the source and we ran the tests, with
+nginx 1.31.11 and with the patch for nginx 1.30.0. The sizes come from ten text files of 512 bytes to
+256 KiB. Your files may do better or worse.
 
 ## Install
 
 You need:
 
-- nginx 1.26.3 or later, or Angie, built with its normal gzip module. It is tested on amd64,
-  not on arm64.
+- nginx 1.26.3 or later, or Angie, built with its normal gzip module. We test on amd64. We do not test
+  on arm64.
 - Rust 1.85 or later.
-- A C compiler, `make`, `cmake`, `clang` with libclang, and the PCRE2 and zlib headers. On
-  Debian or Ubuntu:
+- A C compiler, `make`, `cmake`, `clang` with libclang, and the PCRE2 and zlib headers. On Debian or
+  Ubuntu:
 
   ```sh
   apt-get install build-essential cmake clang libclang-dev libpcre2-dev zlib1g-dev
   ```
 
-A module fits only the nginx version it was built for. So take the source of the version you
-run and build that first; the module reads its headers. If your nginx was built with
-`--with-compat`, as `nginx -V` shows, that one option is enough here. If not, use the same
-options as your nginx.
+A module fits only the nginx version it was built for. Get the source of the version you run. Then look
+at what `nginx -V` prints. If `--with-compat` is there, that one option is enough. If it is not, configure
+with the same options as your nginx.
 
 ```sh
 # In the nginx source directory
@@ -102,40 +102,43 @@ make
 NGINX_BUILD_DIR=/path/to/nginx-source/objs cargo build --locked --release
 ```
 
-You now have `target/release/libngx_http_zlibng_filter_module.so`. Copy it to your server and
-load it at the top of `nginx.conf`:
+The module is `target/release/libngx_http_zlibng_filter_module.so`. Copy it to your server. Load it at the
+top of `nginx.conf`:
 
 ```nginx
 load_module /path/to/libngx_http_zlibng_filter_module.so;
 ```
 
-nginx refuses to start with a module that does not fit. It also refuses, and names the
-directive, if its own gzip module has changed in a way that this module does not understand.
+If the module does not fit, nginx will not start. If nginx's gzip has changed in a way the module does not
+understand, nginx will not start either, and the error names the directive.
 
-When you replace the file with a newer one, restart nginx or do a binary upgrade. A reload is not
-enough: it keeps the old code, as with every dynamic module.
+To update the module, replace the file and restart nginx, or do a binary upgrade. A reload is not enough.
+It keeps the old code, as it does with every dynamic module.
 
 ### Compiler options
 
-GCC is the default, and clang is supported too. If you set `CFLAGS`, as the build tools of distributions
-do, add `-flto=auto -ffat-lto-objects` to it. Your `CFLAGS` replace the ones of this project, and without
-these two options the module still works but takes up to 4% more CPU time. Cargo does not compile zlib-ng
-again when only `CC` or `CFLAGS` change. So run `cargo clean` after you change one of them, and before you
-build in a `target` directory from before this project set `CFLAGS` itself.
+The default compiler is GCC, and a plain `cargo build` sets the right options for it. Most people need
+nothing more.
 
-You can also let clang optimise the C and the Rust code together:
+If you set `CFLAGS` yourself, as distribution build tools do, yours replace ours. Then add
+`-flto=auto -ffat-lto-objects`. Without them the module works but takes up to 4% more CPU time.
+
+Run `cargo clean` after you change `CC` or `CFLAGS`. Cargo does not rebuild zlib-ng for that. Run it too
+if your `target` directory is from a checkout that did not set `CFLAGS` yet.
+
+Clang works as well, and it can optimise the C and the Rust together:
 
 ```sh
 CC=clang CFLAGS=-flto RUSTFLAGS=-Clinker-plugin-lto NGINX_BUILD_DIR=/path/to/nginx-source/objs \
     cargo build --locked --release --target x86_64-unknown-linux-gnu
 ```
 
-The module is then in `target/x86_64-unknown-linux-gnu/release/`. This needs amd64, Rust 1.94 or later
-from rustup, and a clang that is not newer than the LLVM of your Rust: `clang --version` and `rustc -vV`
-show both. Rust 1.94 has LLVM 21, Rust 1.99 has LLVM 23. Older clangs work; 18, 21 and 23 are tested. If
-something does not fit, the build stops with an error.
+This puts the module in `target/x86_64-unknown-linux-gnu/release/`. It needs amd64, Rust 1.94 or later from
+rustup, and a clang no newer than the LLVM in your Rust. Rust 1.94 has LLVM 21 and Rust 1.99 has LLVM 23.
+Check yours with `clang --version` and `rustc -vV`. We tested clang 18, 21 and 23. If the parts do not fit,
+the build stops with an error.
 
-Compared with the GCC build, the CPU time per response changes like this:
+This is the CPU time per response, compared with the GCC build:
 
 | `gzip_comp_level` | 1 KiB | 4 KiB | 16 KiB | 64 KiB | 256 KiB |
 | --- | --- | --- | --- | --- | --- |
@@ -144,20 +147,23 @@ Compared with the GCC build, the CPU time per response changes like this:
 | 6 | 9% more | 14 to 15% more | 2% more | 1% less | 1% less |
 | 9 | under 1% | 4 to 5% less | 3% less | 2 to 3% less | 2% less |
 
-So stay with GCC if you use level 6 and send many small responses. These are averages over 32 random
-orders of the functions, with clang 21 and 23. A single build can be up to 20% off, most of all at 16 KiB
-with level 1 and at 4 KiB with level 9, because it matters where the code lands in memory. We measured on
-one Intel processor (i9-14900HX), so measure your own case.
+If you use level 6 and send many small responses, stay with GCC.
 
-`CC=clang` alone gives a module without this. If that fails at the link step, as with clang 14, set
-`CFLAGS=` to nothing.
+These are averages for clang 21 and 23, each over 32 builds with the functions in random order. The order
+matters. A single build can be 20% off, most of all at 16 KiB with level 1 and at 4 KiB with level 9. We
+had one processor, an Intel i9-14900HX. Measure on yours.
+
+You can also set `CC=clang` alone and leave out the joint optimisation. If the link then fails, as it does
+with clang 14, set `CFLAGS=` to nothing.
 
 ## Configure
 
-Nothing new is needed. Wherever `gzip` is on, this module does the compressing and follows nginx's
-own `gzip_*` directives. It adds one directive, `gzip_breach_guard`, which is off by default and is
-described under [Secrets in compressed pages](#secrets-in-compressed-pages). nginx does not know it
-without the module. This is a good start:
+There is nothing new to learn. Where `gzip` is on, the module does the work and follows nginx's own `gzip_*`
+directives. It adds one directive, `gzip_breach_guard`, which is off unless you turn it on. It is explained
+under [Secrets in compressed pages](#secrets-in-compressed-pages). Plain nginx does not know that directive,
+so take it out if you take the module out.
+
+Start with this:
 
 ```nginx
 load_module /path/to/libngx_http_zlibng_filter_module.so;
@@ -185,68 +191,68 @@ http {
 }
 ```
 
-The [nginx documentation][gzip] explains most of these directives. A few are worth a closer look:
+The [nginx documentation][gzip] explains most of these. Some need a warning:
 
-- `gzip_types` is only `text/html` unless you name more types. This is the one people miss: CSS,
-  JavaScript and JSON are not compressed by default.
-- `gzip_proxied` is `off` by default. nginx then compresses nothing for requests with a `Via`
-  header, which many proxies and content delivery networks add. If you are behind one, use `any`
-  or one of the finer choices.
-- `gzip_min_length` is 20 bytes by default. Below about 200 bytes gzip makes a response larger, so
-  256 is a better value. It only works when the length is known beforehand.
-- `gzip_comp_level` goes from 1 to 9, and 1 is the default. zlib-ng's own level 1 is fast but gives
-  20 to 33% more bytes than nginx's, so for more than 1024 bytes the module uses level 2 instead. It
-  cannot tell a default from a 1 that you wrote yourself. Smaller responses do run at level 1, if
-  the length is known or the whole body arrives at once: quicker, but larger. Set
-  `gzip_comp_level 2` to get level 2 for everything. Do that too if `add_after_body` adds a large
-  file to a small proxied page of unknown length, because all of it can then run at level 1.
-- `gzip_window` is `32k` by default. A smaller window saves memory for each response that is being
-  compressed: from 128 KiB on, about 120 KiB with `4k` and 140 KiB with `1k`; for a small page, 56
-  and 64 KiB. Larger pages then take more CPU time and more bytes. 100 KiB of HTML grows by 9% with
-  `4k` and by 21% with `1k`, other text by up to 52%.
-- `gzip_buffers` is `32 4k` by default. Number times size is the most compressed data that nginx
-  holds for one slow client. A size below 1k counts as 1k. The first buffer is smaller if the
-  response is known to be short. If you allow more than one buffer, that also goes for a response of
-  unknown length that arrives all at once; for others of unknown length the first is at most 8k.
-- `gzip_no_buffer on` sends compressed data on each time the input is used up, instead of waiting
-  for a full buffer.
-- `gzip_http_version` is 1.1 by default, so HTTP/1.0 clients get plain responses.
-- `gzip_disable degradation` exists only in an nginx built with `--with-http_degradation_module`. A
-  module built for such an nginx does not load in one without it, not even with `--with-compat`.
+- `gzip_types` is only `text/html` until you name more. People miss this one. Without it your CSS,
+  JavaScript and JSON go out uncompressed.
+- `gzip_proxied` is `off` by default. nginx then compresses nothing for a request with a `Via` header, and
+  many proxies and content delivery networks add one. If you are behind one, use `any` or a finer choice.
+- `gzip_min_length` is 20 bytes by default. That is too low. Very short bodies often grow: 250 bytes of
+  prose became 258. Use 256. It works only when the length is known beforehand.
+- `gzip_comp_level` goes from 1 to 9. The default is 1. zlib-ng's own level 1 is fast, but its output is 20
+  to 33% larger than nginx's. So the module uses level 2 for anything over 1024 bytes. It cannot tell the
+  default from a 1 that you wrote. Smaller responses do run at level 1, if the length is known or the whole
+  body arrives at once. They are quicker to make, and larger. `gzip_comp_level 2` gives you level 2 for
+  everything. Set it also if `add_after_body` adds a large file to a small proxied page of unknown length,
+  or all of it can run at level 1.
+- `gzip_window` is `32k` by default. A smaller window saves memory on each response in progress. For a
+  response of 128 KiB or more, `4k` saves about 120 KiB and `1k` about 140 KiB. For a small page it is 56
+  and 64 KiB. You pay in CPU time and bytes on larger pages. 100 KiB of HTML grew by 9% with `4k` and by 21%
+  with `1k`. Other text grew by up to 52%.
+- `gzip_buffers` is `32 4k` by default. Multiply the two, and you have the most compressed data that nginx
+  holds for one slow client. A size below 1k counts as 1k. The first buffer can be smaller than you set, if
+  the response is short or its length is unknown.
+- `gzip_no_buffer on` sends what is compressed each time the input runs out. It does not wait for a full
+  buffer.
+- `gzip_http_version` is 1.1 by default. HTTP/1.0 clients get plain responses.
+- `gzip_disable degradation` exists only in an nginx built with `--with-http_degradation_module`. A module
+  built for that nginx will not load in one without it, even with `--with-compat`.
 
-The variable `$gzip_ratio` shows in your access log how well a response was compressed. It is `-` if
-the module did not compress it.
+Put `$gzip_ratio` in your access log to see how well a response was compressed. It is `-` if the module did
+not compress it.
 
 [gzip]: https://nginx.org/en/docs/http/ngx_http_gzip_module.html
 
 ### Vary
 
-The same page can go out compressed to one visitor and plain to the next. A cache between you and
-them has to know that, or it may hand out a body that the browser cannot read. That is what
-`Vary: Accept-Encoding` is for. nginx sends it only if you remember `gzip_vary on`; this module sends
-it wherever `gzip` is on, also with the plain version.
+One visitor gets a page compressed. The next gets the same page plain. A cache between you and them must know
+this, or it may hand a visitor a body the browser cannot read. The header `Vary: Accept-Encoding` tells it.
 
-This reaches `gunzip` and `gzip_static` too. Their responses get the header for every type, also for
-types outside `gzip_types`. And `gzip_static on` looks for the `.gz` file even when the client does not
-want gzip, because if that file exists, the response depends on the client. Where `gzip` is off,
-`gzip_vary` works as it always did.
+nginx sends that header only if you remember `gzip_vary on`. With this module you do not have to remember.
+Where `gzip` is on, every response that gzip could compress gets the header, and so does its plain version.
+
+`gunzip` and `gzip_static` get it too, for every type, also those outside `gzip_types`. And `gzip_static on`
+looks for the `.gz` file even when the client does not want gzip. If the file is there, the response depends
+on the client, and the cache must hear of it.
+
+Where `gzip` is off, `gzip_vary` works as it always did.
 
 ### gunzip and compressed logs
 
-This module only compresses responses. `gunzip` and compressed access logs still use nginx's own
-code, and `gzip_static` sends its ready-made `.gz` files as before.
+The module only compresses responses. `gunzip` and compressed access logs still run on nginx's own code.
+`gzip_static` sends its ready-made `.gz` files as before.
 
-You can move `gunzip` and the logs to zlib-ng as well, without a patch, by linking nginx itself to it.
-Build zlib-ng as a static library with `-DZLIB_COMPAT=ON` and
-`-DCMAKE_POSITION_INDEPENDENT_CODE=ON`, install it in a directory of its own, and configure nginx with:
+You can move `gunzip` and the logs to zlib-ng too, without a patch. Link nginx itself to it. Build zlib-ng as
+a static library with `-DZLIB_COMPAT=ON` and `-DCMAKE_POSITION_INDEPENDENT_CODE=ON`. Install it in a directory
+of its own. Then configure nginx:
 
 ```sh
 ./configure --with-cc-opt=-I/path/to/zlib-ng/include \
     --with-ld-opt="-L/path/to/zlib-ng/lib -Wl,--exclude-libs,libz.a -lz" ...
 ```
 
-Do not leave out `--exclude-libs`, or OpenSSL and other libraries in the same process will use this
-zlib-ng too. This was tested on amd64 with nginx 1.31.11, Angie 1.12.7 and zlib-ng 2.3.3.
+Do not leave out `--exclude-libs`. Without it, OpenSSL and other libraries in the same process will use this
+zlib-ng too. We tested this on amd64 with nginx 1.31.11, Angie 1.12.7 and zlib-ng 2.3.3.
 
 ## What gets compressed
 
@@ -259,30 +265,30 @@ The rules are nginx's own. A response is compressed if all of this is true:
 - Its type is in `gzip_types`.
 - The client accepts gzip, and `gzip_proxied`, `gzip_http_version` and `gzip_disable` allow it.
 
-Apart from `gzip_breach_guard` (see [Secrets in compressed pages](#secrets-in-compressed-pages)), there
-is one rule that nginx does not have. The module leaves a response alone if you or your upstream sent
-one of these headers with it:
+The module adds one rule. It leaves a response alone if you or your upstream sent one of these headers with it:
 
-- `Cache-Control: no-transform`, which asks proxies not to change the body.
-- `Content-Digest`, `Repr-Digest`, `Content-MD5` or the older `Digest`. They hold a checksum of the
-  original body, which would be wrong for the compressed one.
+- `Cache-Control: no-transform`. It asks proxies not to change the body.
+- `Content-Digest`, `Repr-Digest`, `Content-MD5` or the older `Digest`. They hold a checksum of the original
+  body. It would be wrong for the compressed one.
 
-nginx's own gzip does not touch such a response either while the module is loaded. The response keeps
-its length, its strong `ETag` and its byte ranges, and gets no `Vary` from `gzip`, because everybody
-gets the same body. Two things do not count: a header that nginx removes, for example with
-`proxy_hide_header`, and a checksum that comes in a trailer after the body.
+nginx's own gzip leaves such a response alone too while the module is loaded. The response keeps its length,
+its strong `ETag` and its byte ranges. It gets no `Vary` from `gzip`, because everybody gets the same body.
+Two things do not count: a header that nginx removes, for example with `proxy_hide_header`, and a checksum in
+a trailer after the body.
 
-A `HEAD` request gets the same headers as a `GET`. If you also load the `zstd` or `brotli` filter
-module, those go first.
+`gzip_breach_guard`, described next, adds a second rule if you turn it on.
+
+A `HEAD` request gets the same headers as a `GET`. If you also load the `zstd` or `brotli` filter module,
+those go first.
 
 ### Secrets in compressed pages
 
-A page that shows a secret, such as a session or CSRF token, next to text that a visitor controls can
-give the secret away through the size of the compressed page. This attack is called BREACH, and it works
-against every gzip, not only this one. The real repair is a token that is masked anew for each request.
-Turning `gzip` off for such pages works too.
+Some pages show a secret, such as a session or CSRF token, next to text that a visitor controls. Compress such
+a page, and its size can give the secret away. The attack is called BREACH. It works against every gzip, not
+only this one.
 
-If you want to keep compression for them, `gzip_breach_guard` narrows the attack:
+The real repair is a token that is masked anew for each request. Turning `gzip` off for those pages works too.
+If you want to keep compression, `gzip_breach_guard` makes the attack harder:
 
 ```nginx
 location /account/ {
@@ -290,17 +296,18 @@ location /account/ {
 }
 ```
 
-The syntax is `gzip_breach_guard on | off;`, the default is `off`, and it goes in `http`, `server`,
-`location` and `if` in `location`.
+The syntax is `gzip_breach_guard on | off;` and the default is `off`. It goes in `http`, `server`, `location`
+and `if` in `location`.
 
-With it on, a response is not compressed, also not by nginx's own gzip, if the request has a `Cookie` or
-`Authorization` header and no single `Sec-Fetch-Site` header that says exactly `same-origin` or `none`.
-Browsers set that header themselves, also after a redirect, and the scripts of a page cannot forge it.
-Everything else is compressed as before, and `Vary: Accept-Encoding` is still sent.
+With it on, a request with a `Cookie` or `Authorization` header gets its response uncompressed, and nginx's own
+gzip does not touch it either. There is one way out: the request has exactly one `Sec-Fetch-Site` header, and it
+says `same-origin` or `none`. Everything else is compressed as before. `Vary: Accept-Encoding` is still sent.
 
-The location that sends the response decides. If `try_files`, `error_page`, a rewrite or a
-`location ~ \.php$` takes a request to another location, turn it on there too, or for the whole server.
-In a page that uses SSI, the location of the main request decides, also for the included parts.
+Browsers set `Sec-Fetch-Site` themselves, also after a redirect. The scripts of a page cannot forge it.
+
+The location that sends the response decides. If `try_files`, `error_page`, a rewrite or a `location ~ \.php$`
+takes a request to another location, turn the guard on there too, or for the whole server. In a page that uses
+SSI, the location of the main request decides, also for the included parts.
 
 It is not complete protection. It does not cover:
 
@@ -310,15 +317,17 @@ It is not complete protection. It does not cover:
 - `gzip_static`, which sends the `.gz` file as it is
 - an upstream that sends gzip itself
 
-The cost: a visitor with any cookie who comes from another site, for example from a search result, who
-uses plain HTTP, or whose browser does not send `Sec-Fetch-Site`, gets that response uncompressed. So do
-API clients, scripts and apps that send a cookie or `Authorization` but no `Sec-Fetch-Site`, and such
-requests between subdomains of one site.
+It has a cost. These get their responses uncompressed:
+
+- a visitor with any cookie who comes from another site, such as a search engine, or from another subdomain of
+  yours
+- a visitor with any cookie who uses plain HTTP, or whose browser does not send `Sec-Fetch-Site`
+- API clients, scripts and apps that send a cookie or `Authorization` but no `Sec-Fetch-Site`
 
 #### With configuration alone
 
-You can get much the same from a `map` that marks those responses with `Cache-Control: no-transform`,
-which this module leaves alone. Put this in the `http` block:
+A `map` can do much the same. It marks those responses with `Cache-Control: no-transform`, and this module leaves
+them alone. Put this in the `http` block:
 
 ```nginx
 map "$http_sec_fetch_site|$http_cookie$http_authorization" $breach_cache_control {
@@ -331,65 +340,63 @@ add_header Cache-Control $breach_cache_control always;
 
 It differs from the directive:
 
-- It needs this module, because nginx's own gzip compresses such a response anyway.
-- It also covers the [zstd filter module](https://github.com/myguard-labs/nginx-zstd-module), but not
-  [ngx_brotli](https://github.com/google/ngx_brotli). It covers neither `gzip_static` nor an upstream that
-  sends gzip itself.
-- The header reaches browsers and caches, and asks them not to change the body either. A `Cache-Control`
-  header that the response already has stays, as a line of its own.
+- It needs this module. nginx's own gzip compresses such a response anyway.
+- It also covers the [zstd filter module](https://github.com/myguard-labs/nginx-zstd-module). It does not cover
+  [ngx_brotli](https://github.com/google/ngx_brotli), `gzip_static` or an upstream that sends gzip itself.
+- Browsers and caches see the header too, and it asks them not to change the body either. If the response already
+  has a `Cache-Control` header, that stays, on a line of its own.
 - This module adds no `Vary: Accept-Encoding` to these responses.
 - An empty `Cookie` header counts as none.
-- A `server` or `location` with an `add_header` of its own does not inherit this one. Repeat the line there.
-  What counts is the location that sends the response, also after `try_files` or a rewrite.
+- A `server` or `location` with an `add_header` of its own does not inherit this one. Repeat the line there, or
+  from nginx 1.29.3 on set `add_header_inherit merge;` there. What counts is the location that sends the
+  response, also after `try_files` or a rewrite.
 
 ## Memory
 
-While a response is being compressed, it needs about 340 KiB for the compressor. A slow client can add
-up to 128 KiB of output buffers to that, with the default `gzip_window` and `gzip_buffers`.
+A response needs about 340 KiB for the compressor while it is being compressed. A slow client can add up to
+128 KiB of output buffers. That is with the default `gzip_window` and `gzip_buffers`.
 
-Each worker keeps up to 16 idle compressors ready for the next responses, about 5.4 MiB in total. After
-a peak it lets go of the ones it no longer needs, one for every 1024 compressed responses. A worker
-without traffic keeps what it has.
+Each worker keeps up to 16 idle compressors for the next responses. That is about 5.4 MiB. After a peak it lets
+go of the ones it does not need, at most one for every 1024 compressed responses. A worker without traffic keeps
+what it has.
 
-If memory runs out, under a hard limit such as `ulimit -v` or `vm.overcommit_memory=2`, normally only
-that request ends, with "no memory for a compressor" in the error log. Very rarely the whole worker ends,
-and nginx starts a new one.
+Memory can run out under a hard limit such as `ulimit -v` or `vm.overcommit_memory=2`. Then, as a rule, only that
+request ends, and the error log says "no memory for a compressor". Very rarely the whole worker ends. nginx then
+starts a new one.
 
 ## Performance
 
-This is the CPU time of the nginx worker for one response, and the size of that response. Both sides
-use `gzip on` and nginx's default settings.
+This is the CPU time that an nginx worker spends on one response, and the size of that response. Both sides use
+`gzip on` and nginx's default settings.
 
 | Page | Size: nginx | Size: module | CPU: nginx | CPU: module | CPU ratio |
 | --- | --- | --- | --- | --- | --- |
-| 4 KiB | 1,805 B | 1,751 B | 28.0 us | 25.5 us | 0.91 |
-| 16 KiB | 6,405 B | 6,072 B | 118.9 us | 82.2 us | 0.69 |
-| 64 KiB | 24,041 B | 22,559 B | 511.5 us | 386.5 us | 0.75 |
-| 256 KiB | 93,655 B | 87,365 B | 2,100.2 us | 1,593.6 us | 0.76 |
+| 4 KiB | 1,805 B | 1,751 B | 30.2 us | 25.5 us | 0.86 |
+| 16 KiB | 6,405 B | 6,072 B | 129.1 us | 85.0 us | 0.68 |
+| 64 KiB | 24,041 B | 22,559 B | 542.2 us | 404.6 us | 0.75 |
+| 256 KiB | 93,655 B | 87,365 B | 2,219.2 us | 1,651.3 us | 0.74 |
 
-A ratio of 0.75 means a quarter less CPU time. It is the median of paired samples, so it can differ a
-little from dividing the two times. The machine was busy with other work, so we ran this nine times, mostly
-with earlier versions of the module. The ratio was 0.76 to 0.91 at 4 KiB, 0.68 to 0.77 at 16 KiB, 0.75 to
-0.76 at 64 KiB and 0.73 to 0.76 at 256 KiB. The sizes were the same every time.
+A ratio of 0.75 means a quarter less CPU time. It is the median of paired samples, so it can differ a little from
+one time divided by the other.
 
-Pages of up to 1 KiB are a trade-off. By default they take less time but get larger. With
-`gzip_comp_level 2` a page of 1 KiB takes about as much CPU time as with plain nginx, and is about the
-same size:
+The machine was busy with other work, so we ran it three times. The ratio was 0.82 to 0.86 at 4 KiB, 0.68 to 0.71
+at 16 KiB, 0.75 to 0.76 at 64 KiB and 0.73 to 0.75 at 256 KiB. The sizes were the same every time.
 
-| Page | CPU: default | CPU: `gzip_comp_level 2` | Size: default | Size: `gzip_comp_level 2` |
-| --- | --- | --- | --- | --- |
-| 256 B | 11.6 us | 14.4 us | 242 B | 204 B |
-| 512 B | 12.1 us | 15.4 us | 426 B | 334 B |
-| 1 KiB | 12.4 us | 16.4 us | 737 B | 550 B |
+Pages of up to 1 KiB are a trade. By default they take less time and come out larger. With `gzip_comp_level 2`
+they cost about what they cost in plain nginx, in time and in bytes:
 
-Text that hardly repeats grows more: 1,000 random hex digits become 1,011 bytes instead of 546. With few
-response headers that still fits in one network packet.
+| Page | Size: nginx | Size: default | Size: level 2 | CPU ratio: default | CPU ratio: level 2 |
+| --- | --- | --- | --- | --- | --- |
+| 256 B | 207 B | 242 B | 204 B | 0.88 | 1.06 |
+| 512 B | 334 B | 426 B | 334 B | 0.79 | 1.00 |
+| 1 KiB | 556 B | 737 B | 550 B | 0.75 | 0.96 |
 
-All of this was measured with generated HTML over one keep-alive connection, with one worker on one core
-of an Intel i9-14900HX, using nginx 1.31.11, zlib 1.3.2 and zlib-ng 2.3.3. Your pages and your hardware
-will give other numbers.
+Text that hardly repeats grows more. 1,000 random hex digits came out at about 1,010 bytes by default and at
+about 550 with level 2. With few response headers, 1,010 bytes still fit in one network packet.
+
+We measured with generated HTML over one keep-alive connection, with one worker on one core of an Intel i9-14900HX.
+We used nginx 1.31.11, zlib 1.3.2 and zlib-ng 2.3.3. Your pages and your machine will give other numbers.
 
 ## License
 
-BSD-2-Clause. See [LICENSE](LICENSE). To work on the module, start with
-[CONTRIBUTING.md](CONTRIBUTING.md).
+BSD-2-Clause. See [LICENSE](LICENSE). To work on the module, start with [CONTRIBUTING.md](CONTRIBUTING.md).
