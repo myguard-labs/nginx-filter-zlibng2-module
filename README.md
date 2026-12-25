@@ -135,11 +135,19 @@ from rustup, and a clang that is not newer than the LLVM of your Rust: `clang --
 show both. Rust 1.94 has LLVM 21, Rust 1.99 has LLVM 23. Older clangs work; 18, 21 and 23 are tested. If
 something does not fit, the build stops with an error.
 
-Compared with the GCC build this takes 4 to 6% off the CPU time for pages of 64 KiB and more. Up to 4 KiB
-the average difference is at most 2%, either way. At 16 KiB it was mostly faster, but by how much depends on
-where the code lands in memory: 1 to 2% in the build as it is, 8 to 10% on average over eight random orders
-of the functions. We measured only `gzip_comp_level 1` on one Intel processor (i9-14900HX), so measure your
-own case.
+Compared with the GCC build, the CPU time per response changes like this:
+
+| `gzip_comp_level` | 1 KiB | 4 KiB | 16 KiB | 64 KiB | 256 KiB |
+| --- | --- | --- | --- | --- | --- |
+| 1 | under 1% | under 1% | 5 to 7% less | 5% less | 5 to 6% less |
+| 4 | 1% more | under 1% | 2 to 3% less | under 1% | under 1% |
+| 6 | 9% more | 14 to 15% more | 2% more | 1% less | 1% less |
+| 9 | under 1% | 4 to 5% less | 3% less | 2 to 3% less | 2% less |
+
+So stay with GCC if you use level 6 and send many small responses. These are averages over 32 random
+orders of the functions, with clang 21 and 23. A single build can be up to 20% off, most of all at 16 KiB
+with level 1 and at 4 KiB with level 9, because it matters where the code lands in memory. We measured on
+one Intel processor (i9-14900HX), so measure your own case.
 
 `CC=clang` alone gives a module without this. If that fails at the link step, as with clang 14, set
 `CFLAGS=` to nothing.
