@@ -43,9 +43,14 @@ fn main() {
         );
         // Only GNU ld with GCC's plugin uses GCC's LTO data; lld takes the ordinary code.
         // Without that linker, or when it belongs to another GCC, take that code too.
-        let mut options = ["-fuse-ld=bfd", "-fno-lto"].into_iter();
-        if let Some(option) = options.find(|option| link(&[option]).is_ok()) {
-            println!("cargo::rustc-link-arg-cdylib={option}");
+        // GCC otherwise runs the link jobs serially. A clang linker driver does
+        // not accept the job count, even when it can link with bfd.
+        let jobs = format!("-flto={}", env::var("NUM_JOBS").expect("cargo sets it"));
+        let choices: [&[&str]; 3] = [&["-fuse-ld=bfd", &jobs], &["-fuse-ld=bfd"], &["-fno-lto"]];
+        if let Some(options) = choices.iter().find(|options| link(options).is_ok()) {
+            for option in *options {
+                println!("cargo::rustc-link-arg-cdylib={option}");
+            }
         }
     } else if compiler.is_like_clang() {
         if env::var("CARGO_ENCODED_RUSTFLAGS").is_ok_and(|f| f.contains("linker-plugin-lto")) {

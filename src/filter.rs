@@ -47,9 +47,7 @@ const FIRST_SIZE: usize = 8192;
 /// The longest body, in bytes, that is compressed at `LocConf::small_level`.
 const SMALL_BODY: i64 = 1024;
 
-/// What gzip can add to a body that it cannot shrink: 18 bytes of header and
-/// trailer, and 5 for every 16 KB. Level 1 can add more, see `most_output()`, and so can
-/// a small window, by a few bytes.
+/// Extra room for the gzip header and trailer (18 bytes) and block overhead.
 const MARGIN: i64 = 64;
 
 /// The most input for one compressor call; zlib counts in 32 bits.
@@ -508,8 +506,14 @@ unsafe fn next_body(
 fn most_output(level: u32, length: i64) -> i64 {
     // zlib-ng's level 1 does not store what it cannot shrink: a byte takes up to 9
     // bits. The rest is gzip's frame and a second block, if the end comes later.
-    let growth = if level == 1 { length / 8 + 22 } else { 0 };
-    length.saturating_add(growth.max(MARGIN))
+    let growth = if level == 1 {
+        (length / 8 + 22).max(MARGIN)
+    } else {
+        // Stored blocks are smaller with a small window. Leave room for their
+        // headers as well as the gzip frame.
+        length / 256 + MARGIN
+    };
+    length.saturating_add(growth)
 }
 
 /// Takes the first buffer off a chain that is not empty. Its link goes back to the pool,
@@ -630,6 +634,12 @@ impl Ctx {
                     self.log,
                     "zlibng: compressor returned, {} idle",
                     cache::idle()
+                );
+                log_line!(
+                    NGX_LOG_DEBUG,
+                    self.log,
+                    "zlibng: idle compressors take an estimated {} bytes",
+                    cache::memory()
                 );
             }
         }

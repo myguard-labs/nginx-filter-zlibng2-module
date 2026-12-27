@@ -62,7 +62,7 @@ STALL = 64 << 10
 # gzip_buffers by location: the default, the smallest, and two others.
 BUFFERS = {"up": (32, 4096), "smallest": (1, 1024), "uneven": (3, 10240), "one": (1, 65536)}
 FIRST = 8192  # the most for the first buffer if nginx cannot know the length
-MARGIN = 64  # what the first buffer has more than a length that nginx knows
+MARGIN = 64  # fixed room for the gzip frame and blocks
 
 
 def unknown_first(name):
@@ -74,6 +74,10 @@ def unknown_first(name):
 def small_first(size):
     """The first buffer for a small body that is all there: level 1 can add more than MARGIN."""
     return size + max(MARGIN, size // 8 + 22)
+
+
+def normal_first(size):
+    return size + size // 256 + MARGIN
 
 
 # Bodies that fit in a buffer of each of those sizes, and one byte more.
@@ -233,7 +237,6 @@ def setUpModule():
             {f"gzip_buffers {number} {size};" if name != "up" else ""}
             {proxy}
             proxy_max_temp_file_size 0;
-            location /{name}/wide/ {{ {proxy} gzip_buffers {number} 256k; }}
             location /{name}/flushed/ {{ {proxy} proxy_buffering off; }}
             location /{name}/file/ {{ alias {root}/; }}
             location /{name}/ssi/ {{ alias {root}/; ssi on; }}
@@ -242,6 +245,14 @@ def setUpModule():
         """
         for name, (number, size) in BUFFERS.items()
     )
+    buffers += f"""
+        location /wide/ {{
+            {proxy}
+            gzip_buffers 2 256k;
+            proxy_max_temp_file_size 0;
+            location /wide/small-window/ {{ {proxy} gzip_window 1k; }}
+        }}
+        """
     nginx = Nginx(
         f"""
         {buffers}
@@ -292,7 +303,7 @@ class Buffers(unittest.TestCase):
         for name in BUFFERS:
             with self.subTest(name):
                 _, buffers = self.exchange(name, "known", "data", 100)
-                self.assertEqual(buffers, [100 + MARGIN])
+                self.assertEqual(buffers, [small_first(100)])
 
     def test_end_that_comes_later(self):
         for name in BUFFERS:
@@ -304,7 +315,7 @@ class Buffers(unittest.TestCase):
         """No length, but all of the body is there when its first buffer is made."""
         for name, (number, size) in BUFFERS.items():
             for plain in (1000, size):
-                fitting = min(small_first(plain) if plain <= SMALL else plain + MARGIN, size)
+                fitting = min(small_first(plain), size) if plain <= SMALL else size
                 with self.subTest(name, plain=plain):
                     # nginx makes this page itself and marks its last buffer.
                     path = f"/{name}/ssi/{plain}.html"
@@ -367,14 +378,16 @@ class Buffers(unittest.TestCase):
             # Not a byte more than needed.
             self.assertEqual(min(spare), 0)
 
-    def test_known_body_that_outgrows_its_first_buffer(self):
-        for name in ("up/wide", "one/wide"):
-            over = set()
-            for size in range(BLOCKS, len(GROWING) + 1):
-                packed, buffers = self.exchange(name, "known", "growing", size)
-                self.assertEqual(buffers[0], size + MARGIN)
-                over.add(packed - buffers[0])
-            self.assertLessEqual({-1, 0, 1}, over)
+    def test_known_body_that_does_not_shrink(self):
+        """The old reserve fills the first buffer and allocates a second."""
+        for name in ("wide", "wide/small-window"):
+            for size in (BLOCKS, BLOCKS + 1):
+                with self.subTest(name=name, size=size):
+                    packed, buffers = self.exchange(name, "known", "growing", size)
+                    self.assertGreater(packed, size + MARGIN)
+                    self.assertEqual(
+                        buffers, [normal_first(size)], "expected one buffer for the gzip response"
+                    )
 
 
 class SmallBody(unittest.TestCase):
@@ -473,7 +486,7 @@ class SmallBody(unittest.TestCase):
                 self.assertEqual(levels, [2])
                 # The upstream had ended: the buffer fits what was there.
                 held = len(plain) - len(b"NEED")
-                self.assertEqual(self.nginx.output_buffers(start), [held + MARGIN])
+                self.assertEqual(self.nginx.output_buffers(start), [normal_first(held)])
 
     def test_body_that_nginx_passes_on_in_parts(self):
         """The upstream has ended, but the first part is not all of the body."""
