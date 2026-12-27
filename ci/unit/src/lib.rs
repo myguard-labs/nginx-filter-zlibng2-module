@@ -95,6 +95,44 @@ fn a_compressor_is_reused_for_its_own_window_only() {
     assert_eq!(idle(), 0);
 }
 
+/// Fails if idle memory uses the maximum window for every compressor, or
+/// includes one after take, slot eviction or clear.
+#[test]
+fn idle_memory_follows_the_cached_windows() {
+    const KIB: usize = 1024;
+    let sizes = [220, 220, 224, 232, 248, 280, 344].map(|size| size * KIB);
+    let mut total = 0;
+    for (window, size) in WINDOWS.zip(sizes) {
+        assert_eq!(cache::estimated_size(window), size);
+        put(take_window(2, window).0, true);
+        total += size;
+        assert_eq!(cache::memory(), total);
+    }
+
+    for (window, size) in (10..=15).zip(sizes[1..].iter().copied()) {
+        assert!(take_window(2, window).1);
+        total -= size;
+        assert_eq!(cache::memory(), total);
+    }
+
+    // Fill the other slots with large windows. The next one must evict the small one.
+    let large: Vec<_> = (0..MAX_IDLE).map(|_| take(2).0).collect();
+    for compressor in large {
+        total += sizes[6];
+        if idle() == MAX_IDLE {
+            total -= sizes[0];
+        }
+        put(compressor, true);
+        assert_eq!(cache::memory(), total);
+    }
+    assert_eq!(idle(), MAX_IDLE);
+    assert_eq!(total, MAX_IDLE * sizes[6]);
+    assert!(!take_window(2, 9).1);
+
+    clear();
+    assert_eq!(cache::memory(), 0);
+}
+
 /// Unpacks a gzip member with a window of 2 to the power of `window` bytes, one byte at a
 /// time: zlib-ng can also look back in the output of the same call, however small the
 /// window. None if the member needs a larger window.
@@ -246,10 +284,13 @@ fn compressors_of_a_level_out_of_use_are_freed_first() {
 
     // Then only level 2, as many at once as before: all of level 3 go, none of level 2.
     let half = &peak[MAX_IDLE / 2..];
+    let idle_bytes_per_compressor = cache::estimated_size(15);
+    assert_eq!(cache::memory(), peak.len() * idle_bytes_per_compressor);
     let rounds = (MAX_IDLE / 2 + 1) * FREE_EVERY / half.len();
     let created: usize = (0..rounds).map(|_| at_once(half)).sum();
     assert_eq!(created, 0);
     assert_eq!(idle(), half.len());
+    assert_eq!(cache::memory(), half.len() * idle_bytes_per_compressor);
     assert!(!take(3).1, "a compressor of level 3 is still there");
 }
 

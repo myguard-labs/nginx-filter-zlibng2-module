@@ -40,6 +40,7 @@ fuzz_target!(|data: &[u8]| {
     }
     cache::clear();
     assert_eq!(cache::idle(), 0, "clear() left a compressor");
+    assert_eq!(cache::memory(), 0, "clear() left idle bytes");
 });
 
 fn response(plan: &mut Plan) {

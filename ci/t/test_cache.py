@@ -161,6 +161,18 @@ class Cache(unittest.TestCase):
     def test_interleaved_responses_and_the_idle_limit(self):
         returned = [f"returned, {min(n, MAX_IDLE)} idle" for n in range(1, CLIENTS + 1)]
         self.assertEqual(self.interleave(), ["created, level 2"] * CLIENTS + returned)
+        usage = [
+            line
+            for line in self.nginx.module_log()
+            if line.startswith("idle compressors take an estimated")
+        ]
+        self.assertEqual(
+            usage,
+            [
+                f"idle compressors take an estimated {min(n, MAX_IDLE) * 344 * 1024} bytes"
+                for n in range(1, CLIENTS + 1)
+            ],
+        )
         self.assertEqual(
             Counter(self.interleave()[:CLIENTS]),
             {"reused, level 2": MAX_IDLE, "created, level 2": CLIENTS - MAX_IDLE},

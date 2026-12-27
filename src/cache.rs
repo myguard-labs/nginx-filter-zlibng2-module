@@ -28,6 +28,13 @@ const FREE_EVERY: u32 = 1024;
 /// window; a smaller one takes less.
 pub const NEW_SIZE: usize = 344 * 1024;
 
+/// Estimated bytes for a compressor, rounded to 4 KiB as in the measurement.
+pub fn estimated_size(window: u8) -> usize {
+    // zlib-ng has a doubled window and a two-byte index entry per window byte.
+    let less = 4 * ((1 << 15) - (1 << window));
+    (NEW_SIZE - less).next_multiple_of(4096)
+}
+
 pub struct Compressor {
     pub stream: Compress,
     level: u32,
@@ -142,6 +149,18 @@ fn free_unneeded(idle: &mut Idle) {
 /// How many are idle. Only for the debug line and the tests.
 pub fn idle() -> usize {
     IDLE.with(|idle| idle.borrow().list.iter().flatten().count())
+}
+
+/// Estimated bytes held by idle compressors, for the debug log and tests.
+pub fn memory() -> usize {
+    IDLE.with(|idle| {
+        idle.borrow()
+            .list
+            .iter()
+            .flatten()
+            .map(|compressor| estimated_size(compressor.window))
+            .sum()
+    })
 }
 
 /// Frees the idle compressors, when the worker ends.
