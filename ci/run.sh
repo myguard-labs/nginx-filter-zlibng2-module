@@ -9,6 +9,9 @@
 # NGINX=stable or NGINX=oldest takes another nginx than the mainline one, NGINX=angie
 # takes Angie. comparison builds the servers that it needs itself.
 #
+# TEST_PROFILE=quick is what a pull request runs: the test stage without the long tests
+# (memory, coexist) and without the builds against other nginx sources.
+#
 # The test stage runs its parts side by side; CHECK_JOBS sets how many at once, 1 is
 # one after the other. CARGO_BUILD_JOBS (default 8) bounds the compile jobs.
 # clippy and unit that come before test run as parts of it.
@@ -127,13 +130,21 @@ with_filters() {
 }
 
 stage_test() {
-    # The parts share the downloaded tarballs, so these are fetched before them.
-    unpack_nginx "$NGINX_RELEASE" "$NGINX_SHA256"
-    unpack_nginx "nginx-$NGINX_OLDEST" "$NGINX_OLDEST_SHA256"
+    local profile="${TEST_PROFILE:-full}"
+    case "$profile" in
+        full)
+            # The parts share the downloaded tarballs, so these are fetched before them.
+            unpack_nginx "$NGINX_RELEASE" "$NGINX_SHA256"
+            unpack_nginx "nginx-$NGINX_OLDEST" "$NGINX_OLDEST_SHA256"
+            ;;
+        quick) ;;
+        *) echo "error: TEST_PROFILE is full or quick, not $profile" >&2; return 2 ;;
+    esac
 
     # The request tests first: all but one are short, so the builds start soon.
     local variants variant name jobs compile parts=()
     for name in "${REQUEST_TESTS[@]}"; do
+        [[ $profile != quick || ! $name =~ ^(memory|coexist)$ ]] || continue
         # Only coexist loads the other modules, so only it waits for their build.
         if [ "$name" = coexist ]; then
             parts+=("with_filters python3 ci/t/test_$name.py")
@@ -141,14 +152,17 @@ stage_test() {
             parts+=("python3 ci/t/test_$name.py")
         fi
     done
-    # After memory, which is the longest.
+    # After the first, memory, which is the longest.
     parts=("${parts[0]}" "${beside[@]/#/stage_}" "${parts[@]:1}")
     beside=()
-    variants="$(./ci/t/test-flags.sh --list)"
-    for variant in $variants; do
-        parts+=("./ci/t/test-flags.sh $variant")
-    done
-    parts+=(./ci/t/test-no-gzip.sh ./ci/t/test-config.sh "python3 ci/t/bench.py --rounds 0")
+    if [ "$profile" = full ]; then
+        variants="$(./ci/t/test-flags.sh --list)"
+        for variant in $variants; do
+            parts+=("./ci/t/test-flags.sh $variant")
+        done
+        parts+=(./ci/t/test-no-gzip.sh)
+    fi
+    parts+=(./ci/t/test-config.sh "python3 ci/t/bench.py --rounds 0")
 
     FAILED=()
     jobs="$(python3 ci/tools/memcheck.py --jobs "$PART_MIB")"

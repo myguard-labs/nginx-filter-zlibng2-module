@@ -2,15 +2,16 @@ name: CI Deep
 
 # Every test, those of a pull request too, on every server where it applies: monthly
 # and by hand. Each job starts a workflow as a run of its own, so that its badge
-# has a result, and waits for it. Only the coverage report, the build with clang and the
-# comparison with the zlib-ng patch run here.
+# has a result, and waits for it. The other servers, the coverage report, the build with
+# clang and the comparison with the zlib-ng patch run here.
 #
 # A run of every part, with an hour of fuzzing or more, has a successful job
 # "Complete run". In any other run that job is skipped.
 #
 # The order keeps at most four self-hosted runners busy, of the six that are shared:
-# first Build&Test on two servers, Valgrind and the fuzzer; then ASan instead of
-# Build&Test; then the comparison, then the coverage report; CI runs last and alone.
+# first Build&Test, Valgrind and the fuzzer; then two other servers instead of
+# Build&Test, then ASan and the comparison, then the coverage report; CI runs last and
+# alone.
 # Lint, CodeQL and the security scan use GitHub's runners.
 
 run-name: "CI Deep (${{ inputs.part || 'all' }})"
@@ -93,9 +94,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: exec ci/tools/dispatch-run.sh build-test.yml max_parallel=2
+      - run: exec ci/tools/dispatch-run.sh build-test.yml
         env:
           GH_TOKEN: ${{ github.token }}
+
+  servers:
+    name: Build and test (${{ matrix.nginx }})
+    needs: [build-test]
+    if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all' || inputs.part == 'build-test') }}
+    runs-on: ${{ fromJSON(vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        nginx: [stable, oldest, angie]
+    env:
+      NGINX: ${{ matrix.nginx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./ci/tools/install-tools.sh packages stable
+      - run: ./ci/run.sh build test
 
   valgrind:
     name: Valgrind
@@ -150,7 +171,7 @@ jobs:
 
   asan:
     name: ASan
-    needs: [build-test]
+    needs: [servers]
     if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all' || inputs.part == 'asan') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -167,7 +188,7 @@ jobs:
 
   comparison:
     name: Comparison with the zlib-ng patch
-    needs: [build-test, security]
+    needs: [servers, security]
     if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all' || inputs.part == 'comparison') }}
     runs-on: ${{ fromJSON(vars.POOL || '["ubuntu-latest"]') }}
     timeout-minutes: 30
@@ -180,7 +201,7 @@ jobs:
 
   coverage:
     name: Coverage report
-    needs: [build-test, security, comparison]
+    needs: [servers, security, comparison]
     if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all' || inputs.part == 'coverage') }}
     runs-on: ${{ fromJSON(vars.POOL || '["ubuntu-latest"]') }}
     timeout-minutes: 30
@@ -200,7 +221,7 @@ jobs:
 
   ci:
     name: CI
-    needs: [lint, codeql, build-test, security, valgrind, asan, fuzz, comparison, coverage]
+    needs: [lint, codeql, build-test, servers, security, valgrind, asan, fuzz, comparison, coverage]
     if: ${{ !cancelled() && (!inputs.part || inputs.part == 'all' || inputs.part == 'ci') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -217,7 +238,7 @@ jobs:
 
   complete:
     name: Complete run
-    needs: [lint, codeql, build-test, security, valgrind, asan, fuzz, comparison, coverage, ci]
+    needs: [lint, codeql, build-test, servers, security, valgrind, asan, fuzz, comparison, coverage, ci]
     if: >-
       ${{ !cancelled() && (github.event_name == 'schedule'
       || (inputs.part == 'all' && inputs.fuzz_seconds >= 3600)) }}
