@@ -641,6 +641,8 @@ deep_ 1 "stage asan of ci/run.sh is not in CI Deep" "a workflow that is no longe
     "sed -i '/dispatch-run.sh asan.yml/d' .github/workflows/ci-deep.yml"
 deep_ 1 "job complete of ci-deep.yml does not need ci" "a run that is complete without a job" \
     "sed -i 's/coverage, ci]/coverage]/' .github/workflows/ci-deep.yml"
+deep_ 1 "stage test is not run on angie" "a server that CI Deep leaves out" \
+    "sed -i 's/nginx: \[stable, oldest, angie\]/nginx: [stable, oldest]/' .github/workflows/ci-deep.yml"
 deep_ 1 "job asan of ci-deep.yml starts a run without exec" "a step that a cancel cannot reach" \
     "sed -i 's/run: exec \(.*asan.yml\)/run: \\1/' .github/workflows/ci-deep.yml"
 
@@ -648,7 +650,7 @@ deep_ 2 "matrix exclude is not supported" "a server that a matrix excludes" \
     "sed -i 's/^\( *\)nginx: .*oldest, angie\]/&\n\1exclude:\n\1  - nginx: angie/' .github/workflows/asan.yml"
 
 deep_ 2 "matrix include next to other keys" "a matrix that mixes include and a key" \
-    "sed -i 's/^\( *\)include:$/\1other: [x]\n&/' .github/workflows/build-test.yml"
+    "sed -i '/nginx: \[stable, oldest, angie\]/a\        include: [{nginx: stable}]' .github/workflows/ci-deep.yml"
 deep_ 1 "stage asan is not run on angie" "a step that overrides the server of its job" \
     "sed -i 's/^\( *\)- run: .*ci\/run.sh asan$/&\n\1  env:\n\1    NGINX: mainline/' .github/workflows/asan.yml"
 deep_ 2 "a workflow-level env sets NGINX" "a server set for a whole workflow" \

@@ -12,6 +12,8 @@ import sys
 import tempfile
 import unittest
 
+import yaml
+
 SCRIPT = pathlib.Path(__file__).resolve().with_name("workflow_policy.py")
 
 
@@ -505,6 +507,111 @@ class Unreadable(Case):
             timeout=60,
         )
         self.assertEqual((done.returncode, "wrong tree?" in done.stderr), (2, True), done.stderr)
+
+
+class DocsOnly(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name)
+        # A pre-commit hook can export the caller's index and worktree.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.git("init", "-q")
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", *args], cwd=self.root, env=self.env, text=True, timeout=60
+        ).strip()
+
+    def tree(self, *paths):
+        self.git("read-tree", "--empty")
+        for name in paths:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("same contents for rename detection\n")
+        if paths:
+            self.git("add", "--force", "--", *paths)
+        return self.git("write-tree")
+
+    def classify(self, base, head):
+        return subprocess.run(
+            [sys.executable, SCRIPT.parents[1] / "tools/docs_only.py"],
+            cwd=self.root,
+            env={**self.env, "BASE_SHA": base, "GITHUB_SHA": head},
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_only_a_nonempty_diff_of_documentation_skips_builds(self):
+        empty = self.tree()
+        docs = self.tree("docs/usage.md")
+        code = self.tree("src/lib.rs")
+        for name, base, head, expected in (
+            ("Markdown", empty, docs, "true"),
+            ("CHANGES", empty, self.tree("CHANGES"), "true"),
+            ("mixed", empty, self.tree("README.md", "src/lib.rs"), "false"),
+            ("renamed source", code, docs, "false"),
+            ("deleted source", code, empty, "false"),
+            ("deleted docs", docs, empty, "true"),
+            ("unknown", empty, self.tree("docs/CHANGES"), "false"),
+            ("empty", docs, docs, "false"),
+        ):
+            with self.subTest(change=name):
+                result = self.classify(base, head)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"docs_only={expected}\n")
+
+    def test_missing_base_fails_without_emitting_a_skip(self):
+        result = self.classify("missing-base", self.tree("README.md"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+
+class BuildGate(unittest.TestCase):
+    """What a pull request may skip."""
+
+    def setUp(self):
+        self.workflows = SCRIPT.parents[2] / ".github/workflows"
+        self.build = yaml.safe_load((self.workflows / "build-test.yml").read_text())
+        self.jobs = self.build["jobs"]
+
+    def test_only_a_positive_pr_classification_skips_the_build(self):
+        lint = yaml.safe_load((self.workflows / "lint.yml").read_text())
+        lint_job = lint["jobs"]["lint"]
+        (changes,) = [step for step in lint_job["steps"] if step.get("id") == "changes"]
+        self.assertEqual(changes["if"], "github.event_name == 'pull_request'")
+        self.assertEqual(changes["env"]["BASE_SHA"], "${{ github.sha }}^1")
+        self.assertEqual(
+            changes["run"],
+            "# A change to the classifier itself always requires the full build.\n"
+            'if git diff --quiet --no-renames "$BASE_SHA" "$GITHUB_SHA" -- ci/tools/docs_only.py; then\n'
+            '  python3 -I ci/tools/docs_only.py >> "$GITHUB_OUTPUT"\n'
+            "fi\n",
+        )
+        self.assertEqual(lint_job["outputs"]["docs_only"], "${{ steps.changes.outputs.docs_only }}")
+        # PyYAML reads an unquoted "on" key as True.
+        outputs = lint.get("on", lint.get(True))["workflow_call"]["outputs"]
+        self.assertEqual(outputs["docs_only"]["value"], "${{ jobs.lint.outputs.docs_only }}")
+        ci = yaml.safe_load((self.workflows / "ci.yml").read_text())
+        build = ci["jobs"]["build-test"]
+        self.assertEqual(build["needs"], "lint")
+        self.assertEqual(build["if"], "${{ !cancelled() }}")
+        self.assertEqual(
+            build["with"]["docs_only"], "${{ needs.lint.outputs.docs_only == 'true' }}"
+        )
+
+    def test_manual_build_defaults_to_the_full_suite(self):
+        triggers = self.build.get("on", self.build.get(True))
+        self.assertEqual(triggers["workflow_dispatch"], {})
+        inputs = triggers["workflow_call"]["inputs"]
+        for name in ("quick", "docs_only"):
+            self.assertEqual((inputs[name]["type"], inputs[name]["default"]), ("boolean", False))
+
+    def test_required_name(self):
+        self.assertEqual(list(self.jobs), ["test"])
+        self.assertEqual(self.jobs["test"]["name"], "Build and test (mainline)")
 
 
 if __name__ == "__main__":

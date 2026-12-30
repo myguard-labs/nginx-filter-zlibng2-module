@@ -2,11 +2,9 @@ name: CodeQL
 
 # CodeQL over src/. It needs the bindings to nginx to resolve the calls, so nginx is
 # built first.
-# ci.yml calls this, and ci-deep.yml starts a run of it. It has no pull_request
-# trigger of its own, or it would run twice for one change.
+# ci-deep.yml starts a run of it.
 
 on:
-  workflow_call: {}
   workflow_dispatch: {}
   schedule:
     # Monthly: new queries can find something in code that did not change.

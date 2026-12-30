@@ -1,19 +1,22 @@
 name: Build&Test
 
-# Clippy, the build with the newest and the oldest supported Rust, the exported
-# symbols, the unit tests, and all request tests against nginx mainline. The build
-# and the request tests also against nginx stable, the oldest nginx and Angie.
-# ci.yml calls this, and ci-deep.yml starts a run of it. It has no pull_request
-# trigger of its own, or it would run twice for one change.
+# On nginx mainline: the build, the exported symbols, Clippy, the oldest supported
+# Rust, the unit tests and the request tests. ci.yml calls this with quick, which
+# leaves out the long parts. A run of its own, as CI Deep starts, has them all; the
+# other servers are in ci-deep.yml. It has no pull_request trigger of its own, or it
+# would run twice for one change.
 
 on:
-  workflow_call: {}
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      max_parallel:
-        description: How many servers at once
-        type: number
-        default: 4
+      quick:
+        type: boolean
+        default: false
+      docs_only:
+        description: Nothing to build, so the job is skipped
+        type: boolean
+        default: false
+  workflow_dispatch: {}
 
 concurrency:
   # A run that was started by hand or by CI Deep has a group of its own.
@@ -25,35 +28,18 @@ permissions:
 
 jobs:
   test:
-    name: Build and test (${{ matrix.nginx }})
+    name: Build and test (mainline)
+    if: ${{ !inputs.docs_only }}
     runs-on: ${{ fromJSON(vars.POOL || '["ubuntu-latest"]') }}
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      # Six self-hosted runners are shared with other projects.
-      max-parallel: ${{ fromJSON(inputs.max_parallel || 4) }}
-      matrix:
-        include:
-          - nginx: mainline
-            stages: build clippy unit test
-            tools: clippy
-          - nginx: stable
-            stages: build test
-            tools: stable
-          - nginx: oldest
-            stages: build test
-            tools: stable
-          - nginx: angie
-            stages: build test
-            tools: stable
     env:
-      NGINX: ${{ matrix.nginx }}
-      STAGES: ${{ matrix.stages }}
-      TOOLS: ${{ matrix.tools }}
+      NGINX: mainline
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: ./ci/tools/install-tools.sh packages "$TOOLS"
-      # STAGES is a list of words.
-      - run: ./ci/run.sh $STAGES
+      - run: ./ci/tools/install-tools.sh packages clippy
+      - if: ${{ inputs.quick }}
+        run: TEST_PROFILE=quick ./ci/run.sh build clippy unit test
+      - if: ${{ !inputs.quick }}
+        run: ./ci/run.sh build clippy unit test

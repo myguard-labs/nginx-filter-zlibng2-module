@@ -1,12 +1,9 @@
 name: CI
 
-# The only workflow that a pull request starts; it calls the others that a pull
-# request needs. CI Deep starts a run of it too. There is no push trigger: the
-# merge commit has the tested tree only if master did not move after the run.
-#
-# Jobs run side by side. At most four self-hosted runners at once (the four
-# servers), of six; the security scan, Lint and CodeQL use GitHub's. Valgrind, ASan
-# and fuzzing are only in CI Deep.
+# The only workflow that a pull request starts: Lint, the security scan, and the
+# build with the short tests on nginx mainline. All else is in CI Deep, which starts
+# a run of this too. There is no push trigger: the merge commit has the tested tree
+# only if master did not move after the run.
 
 on:
   pull_request:
@@ -23,18 +20,18 @@ permissions:
   contents: read
 
 jobs:
-  build-test:
-    name: Build&Test
-    uses: $/.github/workflows/build-test.yml
-  security-scanners:
-    name: Security Scanners
-    uses: $/.github/workflows/security-scanners.yml
-  codeql:
-    name: CodeQL
-    permissions:
-      contents: read
-      security-events: write # to upload the results
-    uses: $/.github/workflows/codeql.yml
   lint:
     name: Lint
     uses: $/.github/workflows/lint.yml
+  security-scanners:
+    name: Security Scanners
+    uses: $/.github/workflows/security-scanners.yml
+  build-test:
+    name: Build&Test
+    # Only for the answer docs_only: a red Lint does not stop the tests.
+    needs: lint
+    if: ${{ !cancelled() }}
+    uses: $/.github/workflows/build-test.yml
+    with:
+      quick: true
+      docs_only: ${{ needs.lint.outputs.docs_only == 'true' }}

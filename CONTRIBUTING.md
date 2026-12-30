@@ -33,20 +33,20 @@ NGINX_BIN="$NGINX_BIN" MODULE_SO="$MODULE_SO" python3 ci/t/test_body.py
 
 ## CI
 
-A pull request starts `.github/workflows/ci.yml`, which calls these:
+A pull request gets the quick checks. It starts `.github/workflows/ci.yml`, which calls
+these:
 
 - Lint: the other checkers of `ci/linter/`, among them gitleaks.
-- Build&Test: all request tests on nginx mainline, stable and the oldest supported
-  version, and on Angie. On mainline also Clippy, the oldest and the newest supported
-  Rust, and the unit tests.
 - Security Scanners: Semgrep, flawfinder and cppcheck over the source; cargo-deny
   over the dependencies.
-- CodeQL: CodeQL over the Rust code; it also runs monthly.
+- Build&Test, on nginx mainline: the build, Clippy, the oldest and the newest supported
+  Rust, the unit tests, and the request tests except the long ones
+  (`TEST_PROFILE=quick`). A change of only Markdown or `CHANGES` skips it.
 
-Valgrind, ASan and fuzzing are not part of a pull request. CI Deep (`ci-deep.yml`)
-runs monthly and has every test: it starts Lint, CodeQL, Build&Test, Security
-Scanners, Valgrind and ASan (all servers), Fuzzing (an hour) and at the end CI, each
-as a run of its own. It also compares with nginx that has the zlib-ng patch
+Everything else is in CI Deep (`ci-deep.yml`). It runs monthly and has every test: it
+starts Lint, CodeQL, Build&Test with the long tests, Security Scanners, Valgrind and
+ASan (all servers), Fuzzing (an hour) and at the end CI, each as a run of its own. It
+also builds and tests with nginx stable, the oldest supported nginx and Angie, compares with nginx that has the zlib-ng patch
 (`ci/run.sh comparison`), makes a coverage report, and builds and tests the README's
 build with clang (`ci/run.sh clang`).
 
@@ -74,9 +74,10 @@ actions and linters, which merges by itself when the required checks are green. 
 scheduled run of CI Deep, CodeQL or Bump versions fails, an issue is opened, or the
 open one gets a comment.
 
-Known limit: Valgrind, ASan and fuzzing are not among those checks, so the pull request
-of the weekly bump merges without them. A fault that only they see can be on `master`
-until the next CI Deep.
+Known limit: those checks use nginx mainline only and have no Valgrind, ASan or fuzzing.
+The pull request of the weekly bump merges without the rest, also when it has a newer
+nginx stable or Angie. A fault that only CI Deep sees can be on `master` until its next
+run. Start CI Deep by hand on a branch that changes the memory handling or a version.
 
 The bump takes a new nginx or Angie only with a good PGP signature by a key in
 `.github/scripts/release-keys/`. When a project signs with another key, the run fails:
